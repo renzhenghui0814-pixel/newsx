@@ -21,7 +21,6 @@ fn on() -> bool {
 #[serde(default)]
 pub struct Config {
     pub theme: String,
-    pub opacity: f64,
     pub always_on_top: bool,
     pub window_mode: String,
     pub minimal_card: String,
@@ -41,7 +40,6 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
-            opacity: 0.86,
             always_on_top: true,
             window_mode: "normal".into(),
             minimal_card: "stocks".into(),
@@ -129,7 +127,6 @@ pub fn load_config() -> Config {
     let mut config: Config = serde_json::from_value(raw).unwrap_or_default();
     config.width = config.width.clamp(332, 900);
     config.height = config.height.clamp(390, 1040);
-    config.opacity = config.opacity.clamp(0.45, 1.0);
     config.hot_refresh_minutes = config.hot_refresh_minutes.clamp(1, 1440);
     config.headline_refresh_minutes = config.headline_refresh_minutes.clamp(1, 1440);
     config.symbols.retain_mut(|row| {

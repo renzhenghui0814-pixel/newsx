@@ -16,6 +16,22 @@ const selectedPeriods = new Map<string, Period>();
 const inFlight = new Map<string, Promise<Data>>();
 const minuteRequests = new Map<string, number>();
 const minuteFailures = new Map<string, unknown>();
+const recentSymbols = new Map<string, true>();
+let memoryEpoch = 0;
+function touchSymbol(symbol: string) {
+  recentSymbols.delete(symbol); recentSymbols.set(symbol, true);
+  while (recentSymbols.size > 5) {
+    const oldest = recentSymbols.keys().next().value!;
+    recentSymbols.delete(oldest); selectedPeriods.delete(oldest);
+    for (const map of [cache, minuteRequests, minuteFailures]) {
+      for (const key of map.keys()) if (key.split(':')[1] === oldest) map.delete(key);
+    }
+  }
+}
+export function releaseStockChartMemory() {
+  memoryEpoch++; cache.clear(); selectedPeriods.clear(); minuteRequests.clear(); minuteFailures.clear(); recentSymbols.clear();
+  inFlight.clear();
+}
 function dataKey(source: string, symbol: string, period: Period) { return source + ':' + symbol + ':' + period; }
 function requestData(symbol: string, period: Period, source: string, force = false): Promise<Data> {
   const tradingDate = chinaDate(), key = dataKey(source, symbol, period);
@@ -25,8 +41,10 @@ function requestData(symbol: string, period: Period, source: string, force = fal
     if (!force && Date.now() - (minuteRequests.get(key) || 0) < 60_000) return Promise.reject(minuteFailures.get(key) || new Error('等待下一分钟分时更新'));
     minuteRequests.set(key, Date.now());
   }
+  const epoch = memoryEpoch;
   const task = invoke<Data>('stock_chart', { symbol, period, force, tradingDate }).then(result => {
     if (period === 'time' && result.date !== chinaDate()) throw new Error('当日分时尚未发布，拒绝展示过期数据');
+    if (epoch !== memoryEpoch || !recentSymbols.has(symbol)) return result;
     const prior = cache.get(key);
     if (period === 'time' && prior?.date === result.date && prior.source === result.source) {
       // A partial snapshot must not erase minutes already received. Incoming
@@ -35,13 +53,18 @@ function requestData(symbol: string, period: Period, source: string, force = fal
       for (const point of result.points) points.set(point.time, point);
       result = { ...result, points: [...points.values()].sort((left, right) => left.time.localeCompare(right.time)) };
     }
+    // The backend owns raw histories; retain only the last rendered K period
+    // per security in the frontend, alongside its small intraday data.
+    if (period !== 'time') {
+      for (const old of cache.keys()) if (old !== key && old.split(':')[1] === symbol && !old.endsWith(':time')) cache.delete(old);
+    }
     cache.set(key, result);
     minuteFailures.delete(key);
     return result;
   }).catch(reason => {
-    if (period === 'time') minuteFailures.set(key, reason);
+    if (period === 'time' && epoch === memoryEpoch && recentSymbols.has(symbol)) minuteFailures.set(key, reason);
     throw reason;
-  }).finally(() => { inFlight.delete(key); });
+  }).finally(() => { if (inFlight.get(key) === task) inFlight.delete(key); });
   inFlight.set(key, task);
   return task;
 }
@@ -81,6 +104,7 @@ function fade(color: string, alpha: number): string {
 const sessionLabels = [['0930', '09:30'], ['1000', '10:00'], ['1030', '10:30'], ['1100', '11:00'], ['1130', '11:30'], ['1330', '13:30'], ['1400', '14:00'], ['1430', '14:30'], ['1500', '15:00']];
 
 export function mountStockChart(symbol: string, active: () => boolean, source: () => string) {
+  touchSymbol(symbol);
   const element = el('section', 'stock-chart'); element.setAttribute('aria-label', '分时与K线');
   const toolbar = el('div', 'chart-toolbar');
   const tabs = el('div', 'chart-periods'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', '图表周期');
@@ -414,6 +438,7 @@ export function mountStockChart(symbol: string, active: () => boolean, source: (
       commitVersion++;
       const tradingDate = chinaDate();
       const selectedSource = source();
+      touchSymbol(symbol);
       const cacheKey = dataKey(selectedSource, symbol, period);
       let cached = cache.get(cacheKey);
       if (period === 'time' && cached?.date !== tradingDate) cached = undefined;
@@ -508,12 +533,13 @@ export function mountStockChart(symbol: string, active: () => boolean, source: (
       }
     }
     const timer = window.setInterval(() => { void refreshIntraday(); }, 1000);
-    void load();
+    if (active()) void load();
     // Also warm the minute cache when reopening directly on a remembered K tab.
-    if (requested !== 'time') void refreshIntraday();
+    if (requested !== 'time' && active()) void refreshIntraday();
     return { refresh: () => { if (!pending) void load(true); }, dispose: () => {
       disposed = true; request++; clearInterval(timer); commitVersion++; cancelAnimationFrame(sizeFrame); cancelAnimationFrame(axisFrame); cancelAnimationFrame(priceAxisFrame);
       resize.disconnect(); window.removeEventListener('resize', scheduleSize); theme.disconnect(); stopPrecision(); chart.remove();
+      shown = undefined; lookup.clear(); maValues.clear(); ranges.clear(); buttons.clear(); tooltip.replaceChildren();
     } };
   }
 }

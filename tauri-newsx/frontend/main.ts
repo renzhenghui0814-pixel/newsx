@@ -1,6 +1,6 @@
 import themes from './themes.json';
 import { formatPrice, observeQuotePrices, subscribePriceFormat } from './price-format';
-import { mountStockChart } from './stock-chart';
+import { mountStockChart, releaseStockChartMemory } from './stock-chart-loader';
 import { mountSecuritySearch } from './security-search';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -11,7 +11,7 @@ type Mode = 'normal' | 'minimal' | 'hidden';
 type Page = 'home' | BoardName | 'quote' | 'article' | 'articleWeb' | 'weiboDetail' | 'weiboLogin' | 'xiaohongshu' | 'posts';
 type Time = string | number | null;
 type Config = {
-  theme: string; opacity: number; always_on_top: boolean; window_mode: Mode; minimal_card: BoardName;
+  theme: string; always_on_top: boolean; window_mode: Mode; minimal_card: BoardName;
   x: number; y: number; width: number; height: number; tora_front: string; chart_source: string;
   hot_refresh_minutes: number; headline_refresh_minutes: number;
   symbols: { symbol: string; followed: boolean }[];
@@ -151,7 +151,6 @@ async function change(name: string, value: unknown = null) {
   const updated = await invoke<Config>('change', { action: name, value });
   // Geometry and other settings can finish while a live appearance change is pending.
   updated.theme = config.theme;
-  updated.opacity = config.opacity;
   config = updated;
   applyConfig();
 }
@@ -1164,97 +1163,13 @@ async function accountDialog() {
   }, 'solid'));
   openDialog(body, 'stock-popup');
 }
-// Keep a single native update in flight and coalesce rapid slider input.
-let opacityPending: { value: number; save: boolean; status: HTMLElement } | undefined;
-let opacityBusy = false;
-async function updateOpacity(value: number, save: boolean, status: HTMLElement) {
-  config.opacity = value;
-  opacityPending = { value, save, status };
-  if (opacityBusy) return;
-  opacityBusy = true;
-  try {
-    while (opacityPending) {
-      const next = opacityPending;
-      opacityPending = undefined;
-      try {
-        await control('opacityPreview', next.value);
-        if (next.save && !opacityPending) {
-          await invoke<Config>('change', { action: 'opacity', value: next.value });
-          next.status.textContent = '已保存';
-          next.status.classList.remove('danger');
-        }
-      } catch (error) {
-        next.status.textContent = '调整未完成，请重试：' + String(error);
-        next.status.classList.add('danger');
-      }
-    }
-  } finally { opacityBusy = false; }
-}
-function opacityDialog() {
-  const body = node('div', 'opacity-settings');
-  const header = node('div', 'opacity-heading');
-  const value = node('output', 'opacity-value');
-  const close = icon('\ue711', '关闭透明度设置', () => popup.close());
-  header.append(node('strong', '', '窗口透明度'), close);
-  const field = input('range', '窗口不透明度', String(config.opacity));
-  field.id = 'window-opacity';
-  field.min = '.45'; field.max = '1'; field.step = '.01';
-  field.value = String(config.opacity);
-  value.setAttribute('for', field.id);
-  const status = node('div', 'opacity-status', '拖动即生效，自动保存');
-  status.setAttribute('role', 'status');
-  const presets = node('div', 'opacity-presets');
-  let saveTimer = 0;
-  let dirty = false;
-  const paint = () => {
-    const current = Number(field.value);
-    value.textContent = Math.round(current * 100) + '%';
-    field.style.setProperty('--range-fill', ((current - .45) / .55 * 100) + '%');
-    field.setAttribute('aria-valuetext', Math.round(current * 100) + '% 不透明度');
-    for (const item of presets.querySelectorAll<HTMLButtonElement>('button')) {
-      item.setAttribute('aria-pressed', String(Math.abs(Number(item.dataset.value) - current) < .005));
-    }
-  };
-  const commit = () => {
-    window.clearTimeout(saveTimer);
-    if (!dirty) return;
-    dirty = false;
-    void updateOpacity(Number(field.value), true, status);
-  };
-  field.addEventListener('input', () => {
-    dirty = true;
-    paint();
-    status.textContent = '实时预览';
-    status.classList.remove('danger');
-    void updateOpacity(Number(field.value), false, status);
-    window.clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(commit, 200);
-  });
-  field.addEventListener('change', commit);
-  for (const [amount, title] of [[.45, '通透'], [.72, '柔和'], [1, '清晰']] as const) {
-    const preset = button(title, () => { field.value = String(amount); dirty = true; paint(); commit(); }, 'opacity-preset');
-    preset.dataset.value = String(amount);
-    presets.append(preset);
-  }
-  const scale = node('div', 'opacity-scale');
-  scale.append(node('span', '', '更通透'), node('span', '', '更清晰'));
-  const top = input('checkbox', '窗口置顶', '');
-  top.checked = config.always_on_top;
-  top.addEventListener('change', () => action(change('top', top.checked)));
-  const label = node('label', 'opacity-pin');
-  label.append(node('span', '', '窗口置顶'), top);
-  body.append(header, value, field, scale, presets, label, status);
-  paint();
-  openDialog(body, 'opacity-popup');
-  popup.addEventListener('close', commit, { once: true });
-}
 let themeQueue = Promise.resolve();
 let themeRevision = 0;
 function themeDialog() {
   const body = node('div', 'theme-settings');
-  const header = node('div', 'opacity-heading');
+  const header = node('div', 'settings-heading');
   header.append(node('strong', '', '选择主题'), icon('\ue711', '关闭主题设置', () => popup.close()));
-  const status = node('div', 'opacity-status', '选择即生效，自动保存');
+  const status = node('div', 'settings-status', '选择即生效，自动保存');
   status.setAttribute('role', 'status');
   body.append(header);
   for (const dark of [true, false]) {
@@ -1297,7 +1212,12 @@ function themeDialog() {
     group.append(options);
     body.append(group);
   }
-  body.append(status);
+  const top = input('checkbox', '窗口置顶', '');
+  top.checked = config.always_on_top;
+  top.addEventListener('change', () => action(change('top', top.checked)));
+  const pin = node('label', 'settings-pin');
+  pin.append(node('span', '', '窗口置顶'), top);
+  body.append(pin, status);
   openDialog(body, 'theme-popup');
 }
 
@@ -1438,6 +1358,10 @@ async function start() {
   await listen<string>('newsx:key', ({ payload }) => { shortcut(payload); });
   await listen('newsx:sleep', () => {
     asleep = true;
+    if (popup.open) popup.close();
+    stockChart?.dispose(); stockChart = undefined;
+    releaseStockChartMemory();
+    indexBreadths.clear(); breadthAttempts.clear(); breadthErrors.clear();
     shell.classList.remove('official-hover');
     websiteRequest++;
     window.clearTimeout(websiteTimer);
@@ -1492,12 +1416,6 @@ async function start() {
     queueGeometry();
   });
   await control('ready');
-  // Stagger cold profile initialization after the first local paint.
-  for (const [index, site] of ['xiaohongshu', 'weibo'].entries()) {
-    window.setTimeout(() => {
-      if (!asleep && !website) void sendSite('warm', { site }).catch(console.error);
-    }, 900 + index * 1200);
-  }
   window.setTimeout(() => { allowGeometry = true; }, 450);
 }
 
@@ -1530,7 +1448,6 @@ document.addEventListener('pointerdown', event => {
 click('xiaohongshu', openXiaohongshu);
 click('mode', modeDialog);
 click('theme', themeDialog);
-click('opacity', opacityDialog);
 click('hide', () => action(control('hide')));
 popup.addEventListener('close', () => {
   if (popup.open) return;

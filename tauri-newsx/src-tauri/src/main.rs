@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod charts;
+mod http;
 mod news;
 mod securities;
 mod session;
@@ -90,6 +91,7 @@ impl Model {
 type Shared = Mutex<Model>;
 
 fn market_update(app: &AppHandle, packet: Value) {
+    let visible = window::present(app);
     let event = {
         let shared = app.state::<Shared>();
         let mut model = shared.lock().unwrap();
@@ -103,6 +105,7 @@ fn market_update(app: &AppHandle, packet: Value) {
             model.quotes.clear();
         }
         let mut changed = Vec::new();
+        let mut received = false;
         for quote in packet["quotes"].as_array().into_iter().flatten() {
             let Some(symbol) = quote["symbol"].as_str() else {
                 continue;
@@ -111,10 +114,11 @@ fn market_update(app: &AppHandle, packet: Value) {
                 && (day.is_empty() || day == model.trading_day)
             {
                 model.quotes.insert(symbol.into(), quote.clone());
-                changed.push(quote.clone());
+                received = true;
+                if visible { changed.push(quote.clone()); }
             }
         }
-        if reset || !changed.is_empty() {
+        if reset || received {
             let now = state::now();
             model.market_time = json!(now);
             if reset || now.saturating_sub(model.last_save) >= 10 {
@@ -123,6 +127,7 @@ fn market_update(app: &AppHandle, packet: Value) {
                 }
             }
         }
+        if !visible { return; }
         json!({"reset":reset,"quotes":changed,"marketStatus":model.market_status,
             "marketTime":model.market_time,"tradingDay":model.trading_day})
     };
@@ -167,7 +172,6 @@ async fn change(
                 }
                 config.theme = text.into();
             }
-            "opacity" => config.opacity = value.as_f64().ok_or("透明度无效")?.clamp(0.45, 1.0),
             "top" => config.always_on_top = value.as_bool().ok_or("置顶选项无效")?,
             "mode" if matches!(text, "normal" | "minimal" | "hidden") => {
                 config.window_mode = text.into()
@@ -241,7 +245,7 @@ async fn change(
         if action == "front" {
             app.state::<Worker>().configure(&app, &config)?;
         }
-        if matches!(action.as_str(), "top" | "opacity" | "mode") {
+        if matches!(action.as_str(), "top" | "mode") {
             window::apply(&app, &config);
         }
         if action == "theme" {
@@ -263,7 +267,7 @@ fn reconnect(view: Webview, app: AppHandle) -> Result<(), String> {
 async fn refresh(app: &AppHandle, platform: &str) -> Result<Value, String> {
     let service = app.state::<news::News>();
     let config = app.state::<Shared>().lock().unwrap().config.clone();
-    let value = service.board(platform, &config.hot_url).await?;
+    let value = window::while_visible(app, service.board(platform, &config.hot_url)).await?;
     app.state::<Shared>()
         .lock()
         .unwrap()
@@ -376,10 +380,6 @@ fn main() {
             let handle = app.handle().clone();
             let config = app.state::<Shared>().lock().unwrap().config.clone();
             window::create(app.handle(), &config)?;
-            let catalog_app = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                catalog_app.state::<securities::Securities>().refresh(&catalog_app).await;
-            });
             tauri::async_runtime::spawn(async move {
                 if let Err(e) = handle.state::<Worker>().configure(&handle, &config) {
                     market_update(&handle, json!({"status":e}));
@@ -387,7 +387,18 @@ fn main() {
                 let mut next_hot = 0;
                 let mut next_cls = 0;
                 let mut previous_intervals = (0, 0);
+                let mut was_visible = false;
+                let mut last_activity = window::activity_epoch(&handle);
                 loop {
+                    if !window::present(&handle) {
+                        was_visible = false;
+                        window::wait_for_activity(&handle, Duration::from_secs(3600)).await;
+                        continue;
+                    }
+                    let activity = window::activity_epoch(&handle);
+                    if !was_visible || last_activity != activity {
+                        next_hot = 0; next_cls = 0; was_visible = true; last_activity = activity;
+                    }
                     let config = handle.state::<Shared>().lock().unwrap().config.clone();
                     let now = state::now();
                     if previous_intervals.0 != 0
@@ -411,16 +422,14 @@ fn main() {
                             let app = handle.clone();
                             tauri::async_runtime::spawn(async move {
                                 if let Err(error) = refresh(&app, platform).await {
-                                    let _ = app.emit_to(
-                                        "main",
-                                        "newsx:news-error",
-                                        json!({"platform":platform,"error":error}),
-                                    );
+                                    if window::present(&app) && error != "组件已隐藏，请求已暂停" {
+                                        let _ = app.emit_to("main", "newsx:news-error", json!({"platform":platform,"error":error}));
+                                    }
                                 }
                             });
                         }
                     }
-                    news::sleep(Duration::from_secs(10)).await;
+                    window::wait_for_activity(&handle, Duration::from_secs(10)).await;
                 }
             });
             Ok(())
@@ -434,6 +443,7 @@ fn main() {
             charts::index_breadth,
             securities::security_catalog,
             securities::refresh_security_catalog,
+            securities::release_security_catalog,
             window::control,
             window::website,
             window::external,

@@ -2,7 +2,7 @@ use crate::{local, state};
 use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, BTreeSet}, error::Error, sync::Mutex, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, error::Error, sync::Mutex, time::Duration};
 use tauri::{AppHandle, Emitter, Manager, Webview};
 
 const CACHE_FILE: &str = "securities.json";
@@ -15,6 +15,7 @@ const GROUPS: [(&str, &str); 2] = [
     ("index", "m:1+t:1,m:0+t:5,i:0.899050"),
 ];
 
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Security { symbol: String, name: String, kind: String }
 
@@ -24,25 +25,16 @@ pub struct Catalog {
     #[serde(skip)] refreshing: bool,
     #[serde(skip)] error: Option<String>,
     #[serde(skip)] progress: Option<String>,
+    #[serde(skip)] session: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
 pub struct Snapshot {
     #[serde(flatten)] catalog: Catalog,
-    refreshing: bool, error: Option<String>, progress: Option<String>,
+    refreshing: bool, error: Option<String>, progress: Option<String>, session: Option<String>,
 }
 
-struct PartialGroup {
-    started: Instant, total: usize, pages: BTreeMap<usize, Vec<Value>>,
-}
-
-pub struct Securities {
-    client: Client,
-    catalog: Mutex<Catalog>,
-    partial: Mutex<BTreeMap<String, PartialGroup>>,
-    completed: Mutex<BTreeMap<String, Instant>>,
-    diagnostics: Mutex<Vec<String>>,
-}
+pub struct Securities { catalog: Mutex<Catalog> }
 
 fn cached(name: &str) -> Option<Catalog> {
     std::fs::read(state::data_dir().join(name)).ok()
@@ -52,171 +44,171 @@ fn cached(name: &str) -> Option<Catalog> {
                 && !item.name.trim().is_empty() && matches!(item.kind.as_str(), "stock" | "index")))
 }
 
-impl Securities {
-    pub fn load() -> Self {
-        let mut catalog = cached(CACHE_FILE).unwrap_or_default();
-        let mut items: BTreeMap<_, _> = catalog.items.into_iter().map(|item| (item.symbol.clone(), item)).collect();
-        let original_time = catalog.updated_at;
-        // A completed group survives even if the other group failed on the
-        // previous launch. Never replace a good group with an incomplete page.
-        for (kind, _) in GROUPS {
-            if let Some(group) = cached(&format!("securities-{kind}.json")) {
-                if group.updated_at >= original_time && group.items.iter().all(|item| item.kind == kind) {
-                    items.retain(|_, item| item.kind != kind);
-                    items.extend(group.items.into_iter().map(|item| (item.symbol.clone(), item)));
-                    catalog.updated_at = catalog.updated_at.max(group.updated_at);
-                }
+
+fn load_cache() -> Catalog {
+    let mut catalog = cached(CACHE_FILE).unwrap_or_default();
+    let mut items: BTreeMap<_, _> = catalog.items.into_iter().map(|item| (item.symbol.clone(), item)).collect();
+    let original_time = catalog.updated_at;
+    for (kind, _) in GROUPS {
+        if let Some(group) = cached(&format!("securities-{kind}.json")) {
+            if group.updated_at >= original_time && group.items.iter().all(|item| item.kind == kind) {
+                items.retain(|_, item| item.kind != kind);
+                items.extend(group.items.into_iter().map(|item| (item.symbol.clone(), item)));
+                catalog.updated_at = catalog.updated_at.max(group.updated_at);
             }
         }
-        catalog.items = items.into_values().collect();
-        if !catalog.items.is_empty() { catalog.source = "东方财富".into(); }
+    }
+    catalog.items = items.into_values().collect();
+    if !catalog.items.is_empty() { catalog.source = "东方财富".into(); }
+    catalog
+}
+
+impl Securities {
+    pub fn load() -> Self {
         Self {
-            // Do not reuse upstream sockets that the quote service may have
-            // already closed. Preserve normal system proxy behavior.
-            client: Client::builder().http1_only().pool_max_idle_per_host(0)
-                .connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(12))
-                .build().expect("证券目录 HTTP client"),
-            catalog: Mutex::new(catalog), partial: Mutex::new(BTreeMap::new()),
-            completed: Mutex::new(BTreeMap::new()), diagnostics: Mutex::new(Vec::new()),
+            // Do not read or download the catalog until the add dialog opens.
+            catalog: Mutex::new(Catalog::default()),
         }
     }
 
     fn snapshot(&self) -> Snapshot {
         let catalog = self.catalog.lock().unwrap();
         Snapshot { catalog: catalog.clone(), refreshing: catalog.refreshing,
-            error: catalog.error.clone(), progress: catalog.progress.clone() }
+            error: catalog.error.clone(), progress: catalog.progress.clone(), session: catalog.session.clone() }
     }
 
-    fn publish(&self, app: &AppHandle) { let _ = app.emit_to("main", "newsx:securities", self.snapshot()); }
-
-    fn progress(&self, app: &AppHandle, kind: &str, page: usize, pages: usize) {
-        let name = if kind == "stock" { "股票" } else { "指数" };
-        let progress = format!("{name} {page}/{pages} 页");
-        self.catalog.lock().unwrap().progress = Some(progress.clone());
-        let _ = app.emit_to("main", "newsx:securities-progress", json!({ "progress": progress }));
+    fn active(&self, session: &str) -> bool {
+        self.catalog.lock().unwrap().session.as_deref() == Some(session)
     }
 
-    fn diagnostic(&self, detail: String) {
-        let mut entries = self.diagnostics.lock().unwrap();
-        if entries.len() >= 30 { entries.remove(0); }
-        entries.push(detail);
+    fn open(&self, session: String) -> Snapshot {
+        let mut catalog = self.catalog.lock().unwrap();
+        if catalog.session.as_ref() != Some(&session) {
+            *catalog = load_cache();
+            catalog.session = Some(session);
+        }
+        drop(catalog);
+        self.snapshot()
     }
 
-    pub async fn refresh(&self, app: &AppHandle) {
+    fn release(&self, session: &str) {
+        let mut catalog = self.catalog.lock().unwrap();
+        if catalog.session.as_deref() == Some(session) { *catalog = Catalog::default(); }
+    }
+
+    fn publish(&self, app: &AppHandle, session: &str) {
+        let snapshot = self.snapshot();
+        if snapshot.session.as_deref() == Some(session) {
+            let _ = app.emit_to("main", "newsx:securities", snapshot);
+        }
+    }
+
+    fn progress(&self, app: &AppHandle, session: &str, message: String) {
+        let mut catalog = self.catalog.lock().unwrap();
+        if catalog.session.as_deref() != Some(session) { return; }
+        catalog.progress = Some(message.clone());
+        let _ = app.emit_to("main", "newsx:securities-progress", json!({ "progress": message, "session": session }));
+    }
+
+    pub async fn refresh(&self, app: &AppHandle, session: &str) {
         {
             let mut catalog = self.catalog.lock().unwrap();
-            if catalog.refreshing { return; }
-            catalog.refreshing = true; catalog.error = None; catalog.progress = Some("准备更新目录".into());
+            if catalog.session.as_deref() != Some(session) || catalog.refreshing { return; }
+            catalog.refreshing = true; catalog.error = None;
+            catalog.progress = Some("准备下载证券列表".into());
         }
-        self.diagnostics.lock().unwrap().clear(); self.publish(app);
+        self.publish(app, session);
         let mut errors = Vec::new();
         for (kind, filter) in GROUPS {
-            // Retrying resumes the failed group, keeping successful downloads.
-            let recent = self.completed.lock().unwrap().get(kind).is_some_and(|at| at.elapsed() < Duration::from_secs(600));
-            if recent { continue; }
-            let result = tokio::time::timeout(Duration::from_secs(180), self.download(app, kind, filter)).await;
+            // All page buffers belong to this future. Closing the dialog drops
+            // the request and buffers within one cancellation interval.
+            let mut download = Box::pin(self.download(app, session, kind, filter));
+            let result = loop {
+                if !self.active(session) { return; }
+                if let Ok(result) = tokio::time::timeout(Duration::from_millis(100), download.as_mut()).await { break result; }
+            };
             match result {
-                Ok(Ok(items)) => {
+                Ok(items) => {
                     let group = Catalog { items, updated_at: state::now(), source: "东方财富".into(), ..Catalog::default() };
+                    let mut catalog = self.catalog.lock().unwrap();
+                    if catalog.session.as_deref() != Some(session) { return; }
                     if let Err(error) = state::store(&format!("securities-{kind}.json"), &group) {
-                        self.diagnostic(format!("{kind} 缓存保存失败：{error}"));
+                        errors.push(format!("缓存保存失败：{error}"));
                     }
-                    {
-                        let mut catalog = self.catalog.lock().unwrap();
-                        catalog.items.retain(|item| item.kind != kind);
-                        catalog.items.extend(group.items);
-                        catalog.items.sort_by(|left, right| left.symbol.cmp(&right.symbol));
-                        catalog.updated_at = group.updated_at; catalog.source = group.source;
-                    }
-                    self.completed.lock().unwrap().insert(kind.into(), Instant::now());
-                    self.publish(app);
+                    catalog.items.retain(|item| item.kind != kind);
+                    catalog.items.extend(group.items);
+                    catalog.items.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+                    catalog.updated_at = group.updated_at; catalog.source = group.source;
+                    drop(catalog);
+                    self.publish(app, session);
                 }
-                Ok(Err(error)) => errors.push(format!("{}：{error}", if kind == "stock" { "股票目录" } else { "指数目录" })),
-                Err(_) => errors.push(format!("{}更新超时，点击重试可继续下载", if kind == "stock" { "股票目录" } else { "指数目录" })),
+                Err(error) => {
+                    errors.push(format!("{}：{error}", if kind == "stock" { "股票目录" } else { "指数目录" }));
+                    break;
+                }
             }
         }
         {
             let mut catalog = self.catalog.lock().unwrap();
+            if catalog.session.as_deref() != Some(session) { return; }
             catalog.refreshing = false; catalog.progress = None;
             if errors.is_empty() {
-                if let Err(error) = state::store(CACHE_FILE, &*catalog) {
-                    catalog.error = Some(format!("目录已加载，本地缓存保存失败：{error}"));
-                }
-            } else { catalog.error = Some(errors.join("；")); }
+                if let Err(error) = state::store(CACHE_FILE, &*catalog) { errors.push(format!("缓存保存失败：{error}")); }
+            }
+            if !errors.is_empty() { catalog.error = Some(errors.join("；")); }
         }
-        let snapshot = self.snapshot();
-        let _ = state::store("securities-status.json", &json!({
-            "count": snapshot.catalog.items.len(), "updated_at": snapshot.catalog.updated_at,
-            "checked_at": state::now(), "error": snapshot.error,
-            "diagnostics": &*self.diagnostics.lock().unwrap(),
-        }));
-        self.publish(app);
+        self.publish(app, session);
     }
 
-    async fn download(&self, app: &AppHandle, kind: &str, filter: &str) -> Result<Vec<Security>, String> {
-        let resume = self.partial.lock().unwrap().get(kind)
-            .filter(|group| group.started.elapsed() < Duration::from_secs(600)).map(|group| group.total);
-        let total = if let Some(total) = resume { total } else {
-            self.progress(app, kind, 0, 1);
-            let (total, first) = self.page(filter, 1).await?;
-            self.partial.lock().unwrap().insert(kind.into(), PartialGroup {
-                started: Instant::now(), total, pages: BTreeMap::from([(1, first)]),
-            });
-            total
-        };
+    async fn download(&self, app: &AppHandle, session: &str, kind: &str, filter: &str) -> Result<Vec<Security>, String> {
+        let name = if kind == "stock" { "股票" } else { "指数" };
+        let (total, first) = self.page(app, session, name, filter, 1, None).await?;
         let pages = total.div_ceil(PAGE_SIZE);
-        for number in 1..=pages {
-            if self.partial.lock().unwrap().get(kind).is_some_and(|group| group.pages.contains_key(&number)) { continue; }
-            self.progress(app, kind, number - 1, pages);
-            // Serial, paced requests avoid bursts against the quote endpoint.
+        let mut rows = first;
+        self.progress(app, session, format!("{name} 1/{pages} 页"));
+        for number in 2..=pages {
             tokio::time::sleep(Duration::from_millis(180)).await;
-            let (page_total, rows) = self.page(filter, number).await?;
-            if page_total != total {
-                self.partial.lock().unwrap().remove(kind);
-                return Err("目录内容已变化，请重试以获取最新分页".into());
-            }
-            self.partial.lock().unwrap().get_mut(kind).unwrap().pages.insert(number, rows);
+            let (page_total, page_rows) = self.page(app, session, name, filter, number, Some(pages)).await?;
+            if page_total != total { return Err("目录内容已变化，请刷新以获取最新分页".into()); }
+            rows.extend(page_rows);
+            self.progress(app, session, format!("{name} {number}/{pages} 页"));
         }
-        let rows: Vec<Value> = self.partial.lock().unwrap().get(kind).unwrap().pages.values().flatten().cloned().collect();
         let mut group = BTreeMap::new(); let mut received = BTreeSet::new();
         for row in rows {
             let code = row["f12"].as_str().ok_or("证券目录缺少代码")?;
             let market = row["f13"].as_u64().ok_or("证券目录缺少交易所")?;
             received.insert((market, code.to_owned()));
-            // Eight-digit derived indices exceed the worker's code format.
             if code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit()) { continue; }
             let name = row["f14"].as_str().filter(|name| !name.trim().is_empty()).ok_or("证券目录缺少名称")?;
             let prefix = match market {
                 1 => "SH",
-                0 if (kind == "index" && code.starts_with("899"))
-                    || (kind == "stock" && code.starts_with(['4', '8', '9'])) => "BJ",
+                0 if (kind == "index" && code.starts_with("899")) || (kind == "stock" && code.starts_with(['4', '8', '9'])) => "BJ",
                 0 => "SZ",
                 _ => return Err("证券目录交易所无效".into()),
             };
             let symbol = format!("{prefix}{code}");
             group.insert(symbol.clone(), Security { symbol, name: name.trim().into(), kind: kind.into() });
         }
-        if received.len() != total {
-            self.partial.lock().unwrap().remove(kind);
-            return Err("证券目录分页不完整，请重试".into());
-        }
+        if received.len() != total { return Err("证券目录分页不完整，请重新刷新".into()); }
         if group.is_empty() { return Err("目录未提供当前支持的六位证券代码".into()); }
-        self.partial.lock().unwrap().remove(kind);
-        self.progress(app, kind, pages, pages);
         Ok(group.into_values().collect())
     }
 
-    async fn page(&self, filter: &str, number: usize) -> Result<(usize, Vec<Value>), String> {
-        // Fail over at the failed page, not at the whole-directory level.
-        for attempt in 0..6 {
-            let host = HOSTS[attempt % HOSTS.len()];
-            match page_once(&self.client, host, filter, number).await {
+    async fn page(&self, app: &AppHandle, session: &str, name: &str, filter: &str, number: usize, pages: Option<usize>) -> Result<(usize, Vec<Value>), String> {
+        let location = pages.map_or_else(|| format!("{name} 第 {number} 页"), |pages| format!("{name} {number}/{pages} 页"));
+        self.progress(app, session, location);
+        let mut last_error = String::new();
+        for attempt in 0..5 {
+            match page_once(crate::http::catalog(), HOSTS[attempt % HOSTS.len()], filter, number).await {
                 Ok(data) => return Ok(data),
-                Err(error) => self.diagnostic(format!("{host} 第{number}页，第{}次：{error}", attempt + 1)),
+                Err(error) => last_error = error,
             }
-            if attempt < 5 { tokio::time::sleep(Duration::from_millis(400 * (attempt as u64 + 1))).await; }
+            if attempt < 4 {
+                let delay = 1 + attempt as u64 % 3;
+                tokio::time::sleep(Duration::from_secs(delay)).await;
+            }
         }
-        Err(format!("第 {number} 页暂时无法下载，点击重试可继续"))
+        Err(format!("第 {number} 页尝试 5 次均失败，请点击刷新数据源重试。{last_error}"))
     }
 }
 
@@ -251,16 +243,24 @@ async fn page_once(client: &Client, host: &str, filter: &str, number: usize) -> 
     Ok((total, rows.clone()))
 }
 
+
 #[tauri::command]
-pub fn security_catalog(view: Webview, app: AppHandle) -> Result<Snapshot, String> {
+pub fn security_catalog(view: Webview, app: AppHandle, session: String) -> Result<Snapshot, String> {
     local(&view)?;
-    Ok(app.state::<Securities>().snapshot())
+    Ok(app.state::<Securities>().open(session))
 }
 
 #[tauri::command]
-pub async fn refresh_security_catalog(view: Webview, app: AppHandle) -> Result<Snapshot, String> {
+pub fn release_security_catalog(view: Webview, app: AppHandle, session: String) -> Result<(), String> {
+    local(&view)?;
+    app.state::<Securities>().release(&session);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn refresh_security_catalog(view: Webview, app: AppHandle, session: String) -> Result<Snapshot, String> {
     local(&view)?;
     let service = app.state::<Securities>();
-    service.refresh(&app).await;
+    service.refresh(&app, &session).await;
     Ok(service.snapshot())
 }

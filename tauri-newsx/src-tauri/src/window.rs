@@ -31,13 +31,12 @@ use webview2_com::{
         COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_WEB_ERROR_STATUS,
         COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
     },
-    NavigationCompletedEventHandler, NavigationStartingEventHandler, TrySuspendCompletedHandler,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
     WebMessageReceivedEventHandler,
 };
 use windows_core::Interface;
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
-    Graphics::Dwm::{DwmEnableBlurBehindWindow, DWM_BLURBEHIND, DWM_BB_BLURREGION, DWM_BB_ENABLE},
     Graphics::Gdi::{
         CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, EqualRgn, GetMonitorInfoW,
         GetWindowRgn, MonitorFromWindow, RedrawWindow, SetWindowRgn, MONITORINFO,
@@ -48,9 +47,9 @@ use windows_sys::Win32::{
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             GetClientRect, GetCursorPos, GetWindowLongW, GetWindowRect, IsWindowVisible,
-            SetLayeredWindowAttributes, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-            HWND_TOP, LWA_ALPHA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_FRAMECHANGED,
-            SW_SHOWNORMAL, WS_CAPTION, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+            SetWindowLongW, SetWindowPos, GWL_STYLE,
+            HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SW_SHOWNORMAL, WS_CLIPSIBLINGS,
         },
     },
 };
@@ -58,16 +57,16 @@ use windows_sys::Win32::{
 #[derive(Default)]
 pub struct Native {
     hidden_to_tray: AtomicBool,
+    activity_epoch: AtomicU64,
+    activity_changed: tokio::sync::Notify,
     dock: AtomicBool,
     dock_thread: AtomicBool,
     docked: AtomicBool,
     blocked: AtomicBool,
-    site_epoch: AtomicU64,
     height_epoch: AtomicU64,
     popup_id: AtomicU64,
     popup_watch: Mutex<PopupMonitor>,
     site: Mutex<Option<Website>>,
-    parked_site: Mutex<Option<Website>>,
     active_site: AtomicU64,
     theme_scripts: Mutex<BTreeMap<String, (usize, String, Option<String>)>>,
     site_lock: Mutex<()>,
@@ -130,10 +129,7 @@ impl Bounds {
     }
 }
 
-// Match #shell's 19 CSS-pixel radius at the native window boundary too.
-// Alpha composition can be lost while restoring/layering a WebView window;
-// keep its rectangular backing surface outside the rounded panel clipped even
-// then. Docking intersects this shape with the monitor's work area.
+// Match #shell's rounded corners and clip the opaque window at screen edges.
 fn set_panel_region(hwnd: HWND, rect: RECT, scale: f64, work: Option<RECT>) {
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
@@ -167,25 +163,6 @@ fn set_panel_region(hwnd: HWND, rect: RECT, scale: f64, work: Option<RECT>) {
     }
 }
 
-// Restore the transparent DWM surface after native style/opacity updates.
-// An empty blur region enables alpha composition without blurring the desktop.
-fn enable_alpha_composition(hwnd: HWND) -> Result<(), String> {
-    unsafe {
-        let region = CreateRectRgn(0, 0, -1, -1);
-        if region.is_null() { return Err(std::io::Error::last_os_error().to_string()); }
-        let blur = DWM_BLURBEHIND {
-            dwFlags: DWM_BB_ENABLE | DWM_BB_BLURREGION,
-            fEnable: 1,
-            hRgnBlur: region,
-            fTransitionOnMaximized: 0,
-        };
-        let result = DwmEnableBlurBehindWindow(hwnd, &blur);
-        DeleteObject(region);
-        if result < 0 { return Err(format!("透明合成设置失败（HRESULT {result:#x}）")); }
-    }
-    Ok(())
-}
-
 fn update_panel_region(app: &AppHandle) {
     if app.state::<Native>().docked.load(Ordering::Relaxed) { return; }
     let Some(window) = app.get_window("main") else { return };
@@ -206,11 +183,8 @@ fn show(app: &AppHandle) {
         .store(false, Ordering::Relaxed);
     update_panel_region(app);
     let _ = window.show();
-    if let Ok(handle) = window.hwnd() {
-        let _ = enable_alpha_composition(handle.0 as HWND);
-    }
     let _ = window.set_focus();
-    let _ = app.emit_to("main", "newsx:wake", ());
+    wake(&app);
 }
 
 fn hide(app: &AppHandle) {
@@ -218,7 +192,7 @@ fn hide(app: &AppHandle) {
         app.state::<Native>()
             .hidden_to_tray
             .store(true, Ordering::Relaxed);
-        let _ = app.emit_to("main", "newsx:sleep", ());
+        pause(app);
         let _ = window.hide();
         let handle = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -226,6 +200,40 @@ fn hide(app: &AppHandle) {
             let _serial = native.site_lock.lock().unwrap();
             hide_site(&handle);
         });
+    }
+}
+
+const PAUSED: &str = "组件已隐藏，请求已暂停";
+
+fn wake(app: &AppHandle) {
+    app.state::<Native>().activity_changed.notify_one();
+    let _ = app.emit_to("main", "newsx:wake", ());
+}
+
+pub async fn wait_for_activity(app: &AppHandle, duration: Duration) {
+    let native = app.state::<Native>();
+    let _ = tokio::time::timeout(duration, native.activity_changed.notified()).await;
+}
+
+fn pause(app: &AppHandle) {
+    app.state::<Native>().activity_epoch.fetch_add(1, Ordering::Relaxed);
+    app.state::<Native>().activity_changed.notify_one();
+    app.state::<crate::charts::Charts>().release_memory();
+    let _ = app.emit_to("main", "newsx:sleep", ());
+}
+
+pub fn activity_epoch(app: &AppHandle) -> u64 {
+    app.state::<Native>().activity_epoch.load(Ordering::Relaxed)
+}
+
+pub async fn while_visible<T>(app: &AppHandle, future: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    let epoch = app.state::<Native>().activity_epoch.load(Ordering::Relaxed);
+    let mut future = Box::pin(future);
+    loop {
+        if !present(app) || app.state::<Native>().activity_epoch.load(Ordering::Relaxed) != epoch {
+            return Err(PAUSED.into());
+        }
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(100), future.as_mut()).await { return result; }
     }
 }
 
@@ -238,8 +246,8 @@ pub fn create(app: &AppHandle, config: &Config) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("NewsX")
         .decorations(false)
-        .transparent(true)
-        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .transparent(false)
+        .background_color(palette_background(&config.theme, "canvas"))
         .shadow(false)
         .skip_taskbar(true)
         .always_on_top(config.always_on_top)
@@ -323,49 +331,15 @@ pub fn create(app: &AppHandle, config: &Config) -> tauri::Result<()> {
     Ok(())
 }
 
-fn set_opacity(app: &AppHandle, opacity: f64) -> Result<(), String> {
-    let window = app.get_window("main").ok_or("窗口不可用")?;
-    let handle = window.hwnd().map_err(|error| error.to_string())?;
-    let hwnd = handle.0 as HWND;
-    unsafe {
-        // Keep Windows' non-client caption hidden when changing window opacity.
-        // Keep the resize style; all visible chrome belongs to the web interface.
-        let frame = GetWindowLongW(hwnd, GWL_STYLE);
-        if frame as u32 & WS_CAPTION != 0 {
-            SetWindowLongW(hwnd, GWL_STYLE, frame & !(WS_CAPTION as i32));
-            SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-        if opacity >= 1.0 {
-            // Return to the direct DWM alpha surface after an opacity preview.
-            if style as u32 & WS_EX_LAYERED != 0 {
-                SetWindowLongW(hwnd, GWL_EXSTYLE, style & !(WS_EX_LAYERED as i32));
-                SetWindowPos(hwnd, std::ptr::null_mut(), 0, 0, 0, 0,
-                    SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-        } else {
-            SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED as i32);
-            if SetLayeredWindowAttributes(hwnd, 0, (opacity * 255.0).round() as u8, LWA_ALPHA) == 0 {
-                return Err(std::io::Error::last_os_error().to_string());
-            }
-        }
-    }
-    enable_alpha_composition(hwnd)?;
-    update_panel_region(app);
-    Ok(())
-}
-
 pub fn apply(app: &AppHandle, config: &Config) {
     let Some(window) = app.get_window("main") else {
         return;
     };
     if let Some(view) = app.get_webview("main") {
-        let _ = view.set_background_color(Some(tauri::webview::Color(0, 0, 0, 0)));
+        let _ = view.set_background_color(Some(palette_background(&config.theme, "canvas")));
     }
     let _ = window.set_always_on_top(config.always_on_top);
     update_panel_region(app);
-    let _ = set_opacity(app, config.opacity);
     let native = app.state::<Native>();
     native
         .dock
@@ -450,10 +424,6 @@ pub fn control(
                 Some(serde_json::from_value::<PopupWatch>(value).map_err(|e| e.to_string())?)
             };
             watch_popup(&app, watch);
-        }
-        "opacityPreview" => {
-            let opacity = value.as_f64().filter(|value| value.is_finite()).ok_or("透明度无效")?;
-            set_opacity(&app, opacity.clamp(0.45, 1.0))?;
         }
         "ready" => show(&app),
         "hide" => hide(&app),
@@ -608,49 +578,16 @@ fn profile(site: &str) -> PathBuf {
 
 fn hide_site(app: &AppHandle) {
     let native = app.state::<Native>();
-    let mut state = native.site.lock().unwrap();
-    let Some(s) = state.as_mut() else { return };
-    if !s.visible {
-        return;
+    native.site.lock().unwrap().take();
+    // Closing the controller releases the browser; profile data remains on disk.
+    for site in ["weibo", "xiaohongshu", "cls"] {
+        if let Some(view) = app.get_webview(&site_label(site)) { let _ = view.close(); }
     }
-    s.visible = false;
-    let epoch = native.site_epoch.fetch_add(1, Ordering::Relaxed) + 1;
-    if let Some(view) = site_view(&app) {
-        let _ = view.hide();
-        // Remove the hidden sibling's footprint before repainting the main WebView.
-        let _ = view.set_bounds(Rect {
-            position: LogicalPosition::new(0.0, 0.0).into(),
-            size: LogicalSize::new(1.0, 1.0).into(),
-        });
-        let _ = view.with_webview(|view| unsafe {
-            let controller = view.controller();
-            if let Ok(web) = controller
-                .CoreWebView2()
-                .and_then(|web| web.cast::<ICoreWebView2_3>())
-            {
-                let _ =
-                    web.TrySuspend(&TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(()))));
-            }
-        });
+    native.theme_scripts.lock().unwrap().clear();
+    for (label, popup) in app.webview_windows() {
+        if label.starts_with("official-popup-") { let _ = popup.close(); }
     }
-    if let Some(main) = app.get_webview("main") {
-        let _ = configure_sibling(&main, true);
-    }
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        crate::news::sleep(Duration::from_secs(90)).await;
-        let native = app.state::<Native>();
-        let _serial = native.site_lock.lock().unwrap();
-        if native.site_epoch.load(Ordering::Relaxed) == epoch {
-            if let Some(view) = site_view(&app) {
-                let _ = view.close();
-            }
-            native.site.lock().unwrap().take();
-            if let Some(parked) = native.parked_site.lock().unwrap().take() {
-                if let Some(view) = app.get_webview(&site_label(&parked.site)) { let _ = view.close(); }
-            }
-        }
-    });
+    if let Some(main) = app.get_webview("main") { let _ = configure_sibling(&main, true); }
 }
 
 #[tauri::command]
@@ -671,27 +608,6 @@ pub async fn website(
         let native = app.state::<Native>();
         let _guard = native.site_lock.lock().unwrap();
         match action.as_str() {
-            "warm" => {
-                let site = site.ok_or("缺少站点")?;
-                if !matches!(site.as_str(), "weibo" | "xiaohongshu") { return Err("站点无效".into()); }
-                // Prepare only the browser/profile, without navigating or changing the active page.
-                if !present(&app) || native.site.lock().unwrap().is_some()
-                    || app.get_webview(&site_label(&site)).is_some() { return Ok(()); }
-                create_site_view(&app, &site, Bounds { x: 0.0, y: 0.0, width: 304.0, height: 320.0 })?;
-                let handle = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    crate::news::sleep(Duration::from_secs(90)).await;
-                    tauri::async_runtime::spawn_blocking(move || {
-                        let native = handle.state::<Native>();
-                        let _guard = native.site_lock.lock().unwrap();
-                        let used = native.site.lock().unwrap().as_ref().is_some_and(|page| page.site == site)
-                            || native.parked_site.lock().unwrap().as_ref().is_some_and(|page| page.site == site);
-                        if !used {
-                            if let Some(view) = handle.get_webview(&site_label(&site)) { let _ = view.close(); }
-                        }
-                    });
-                });
-            }
             "hide" => {
                 set_site_overlay(&app, None, None)?;
                 hide_site(&app);
@@ -766,25 +682,10 @@ pub async fn website(
                 let bounds = bounds.ok_or("缺少网页区域")?;
                 let request = request.ok_or("缺少导航编号")?;
                 let reload = reload.unwrap_or(false);
-                native.site_epoch.fetch_add(1, Ordering::Relaxed);
+                let changing = native.site.lock().unwrap().as_ref().is_some_and(|old| old.site != site);
+                if changing { hide_site(&app); }
+                native.active_site.store(match site.as_str() { "xiaohongshu" => 1, "cls" => 2, _ => 0 }, Ordering::Release);
                 let mut saved = native.site.lock().unwrap();
-                if saved.as_ref().map_or(true, |old| old.site != site) {
-                    if let Some(view) = site_view(&app) {
-                        let _ = view.hide();
-                    }
-                    let mut parked = native.parked_site.lock().unwrap();
-                    let incoming = parked.take();
-                    let outgoing = saved.take().map(|mut old| { old.visible = false; old });
-                    if let Some(incoming) = incoming {
-                        if incoming.site == site {
-                            *saved = Some(incoming);
-                        } else if let Some(view) = app.get_webview(&site_label(&incoming.site)) {
-                            let _ = view.close();
-                        }
-                    }
-                    *parked = outgoing;
-                    native.active_site.store(match site.as_str() { "xiaohongshu" => 1, "cls" => 2, _ => 0 }, Ordering::Release);
-                }
                 if let Some(view) = site_view(&app) {
                     if let Some(old) = saved.as_mut().filter(|old| old.site == site) {
                         old.request = request;
@@ -1403,7 +1304,7 @@ fn dock_loop(app: AppHandle) {
             if native.docked.swap(false, Ordering::Relaxed)
                 && !native.hidden_to_tray.load(Ordering::Relaxed)
             {
-                let _ = app.emit_to("main", "newsx:wake", ());
+                wake(&app);
             }
             away = None;
             dock_area = None;
@@ -1445,7 +1346,7 @@ fn dock_loop(app: AppHandle) {
                     expanded = None;
                     dock_area = None;
                     native.docked.store(false, Ordering::Relaxed);
-                    let _ = app.emit_to("main", "newsx:wake", ());
+                    wake(&app);
                     away = None;
                 }
             } else if over || blocked || pressed {
@@ -1477,7 +1378,7 @@ fn dock_loop(app: AppHandle) {
                 expanded = Some(shown);
                 dock_area = Some((work, trigger));
                 native.docked.store(true, Ordering::Relaxed);
-                let _ = app.emit_to("main", "newsx:sleep", ());
+                pause(&app);
                 slide(hwnd, rect, target, Some(work), dpi);
             }
         }

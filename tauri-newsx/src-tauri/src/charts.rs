@@ -1,8 +1,8 @@
 use crate::{local, state};
-use reqwest::{header, Client};
+use reqwest::header;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 use tauri::{AppHandle, Manager, Webview};
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -17,7 +17,7 @@ pub struct ChartData {
     source_url: String, fetched_at: u64, adjustment: String,
 }
 pub struct Charts {
-    client: Client,
+    memory_epoch: AtomicU64,
     cache: Mutex<HashMap<String, (Instant, ChartData)>>,
     breadth: Mutex<HashMap<String, (Instant, IndexBreadth)>>,
 }
@@ -89,9 +89,15 @@ fn aggregate(points: &[Point], period: &str) -> Vec<Point> {
 }
 impl Charts {
     pub fn new() -> Self {
-        Self { client: Client::builder().connect_timeout(Duration::from_secs(4)).timeout(Duration::from_secs(9)).build().expect("图表 HTTP client"), cache: Mutex::new(HashMap::new()), breadth: Mutex::new(HashMap::new()) }
+        Self { memory_epoch: AtomicU64::new(0), cache: Mutex::new(HashMap::new()), breadth: Mutex::new(HashMap::new()) }
+    }
+    pub fn release_memory(&self) {
+        self.memory_epoch.fetch_add(1, Ordering::Relaxed);
+        self.cache.lock().unwrap().clear();
+        self.breadth.lock().unwrap().clear();
     }
     async fn index_breadth(&self, raw_symbol: &str) -> Result<IndexBreadth, String> {
+        let epoch = self.memory_epoch.load(Ordering::Relaxed);
         let symbol = state::normalize(raw_symbol).ok_or("指数代码无效")?;
         if !(symbol.starts_with("SH000") || symbol.starts_with("SZ399") || symbol.starts_with("BJ899")) {
             return Err("该证券不是常规沪深京指数".into());
@@ -116,6 +122,7 @@ impl Charts {
             if up.is_none() && flat.is_none() && down.is_none() { errors.push("数据源未提供该指数的涨跌平家数".into()); continue; }
             let value = IndexBreadth { symbol: symbol.clone(), up, flat, down, source: "东方财富", fetched_at: state::now(), market_time: num(&data["f86"]).filter(|n| *n > 0.0).map(|n| n as u64) };
             let mut cache = self.breadth.lock().unwrap();
+            if self.memory_epoch.load(Ordering::Relaxed) != epoch { return Err("组件已隐藏，请求已暂停".into()); }
             cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
             cache.insert(symbol, (Instant::now(), value.clone()));
             return Ok(value);
@@ -126,13 +133,21 @@ impl Charts {
         if force { return None; }
         self.cache.lock().unwrap().get(key).filter(|(at, _)| at.elapsed() < Duration::from_secs(ttl)).map(|(_, data)| data.clone())
     }
-    fn remember(&self, key: String, data: ChartData) -> ChartData {
+    fn remember(&self, key: String, data: ChartData, epoch: u64) -> ChartData {
         let mut cache = self.cache.lock().unwrap();
+        if self.memory_epoch.load(Ordering::Relaxed) != epoch { return data; }
         cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(3600));
-        if cache.len() >= 96 { if let Some(oldest) = cache.iter().min_by_key(|(_, (at, _))| *at).map(|(key, _)| key.clone()) { cache.remove(&oldest); } }
-        cache.insert(key, (Instant::now(), data.clone())); data
+        cache.insert(key, (Instant::now(), data.clone()));
+        // Retain raw histories/time data for at most five securities. Derived
+        // day/week/month responses are returned without another cached copy.
+        while cache.values().map(|(_, data)| &data.symbol).collect::<std::collections::HashSet<_>>().len() > 5 {
+            let oldest = cache.values().min_by_key(|(at, _)| *at).map(|(_, data)| data.symbol.clone());
+            if let Some(symbol) = oldest { cache.retain(|_, (_, data)| data.symbol != symbol); }
+        }
+        data
     }
     async fn fetch(&self, symbol: &str, period: &str, force: bool, trading_date: &str, selection: &str) -> Result<ChartData, String> {
+        let epoch = self.memory_epoch.load(Ordering::Relaxed);
         let symbol = state::normalize(symbol).ok_or("证券代码无效")?;
         if !matches!(period, "time" | "day" | "week" | "month") { return Err("图表周期无效".into()); }
         if date_parts(trading_date).is_none() { return Err("图表日期无效，请重新打开行情页".into()); }
@@ -147,7 +162,7 @@ impl Charts {
             match result {
                 Ok(mut data) => {
                     if period != "time" { data.points = aggregate(&data.points, period); data.period = period.into(); }
-                    return Ok(self.remember(key, data));
+                    return Ok(if period == "time" { self.remember(key, data, epoch) } else { data });
                 }
                 Err(error) => errors.push(format!("{}：{error}", if *provider == "tencent" { "腾讯" } else { "东方财富" })),
             }
@@ -155,13 +170,14 @@ impl Charts {
         Err(errors.join("；"))
     }
     async fn daily(&self, symbol: &str, provider: &str, force: bool) -> Result<ChartData, String> {
+        let epoch = self.memory_epoch.load(Ordering::Relaxed);
         let key = format!("{provider}:{symbol}:daily");
         if let Some(data) = self.cached(&key, 300, force) { return Ok(data); }
         let data = if provider == "tencent" { self.tencent_daily(symbol).await? } else { self.eastmoney(symbol, false, "").await? };
         // Only a successfully completed full history is persisted. Incomplete
         // downloads never overwrite it and providers never share histories.
         let _ = state::store(&format!("chart-{provider}-{symbol}.json"), &data);
-        Ok(self.remember(key, data))
+        Ok(self.remember(key, data, epoch))
     }
     async fn tencent_time(&self, symbol: &str, today: &str) -> Result<ChartData, String> {
         let code = symbol.to_ascii_lowercase();
@@ -279,7 +295,7 @@ impl Charts {
     async fn json(&self, url: &str, referer: &str) -> Result<Value, String> {
         // Fail over to the independent provider promptly instead of repeatedly
         // hitting the same failing upstream. Single-source mode reports its error.
-        let mut response = self.client.get(url).header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
+        let mut response = crate::http::api().get(url).timeout(Duration::from_secs(9)).header(header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36")
             .header(header::REFERER, referer).send().await.map_err(|e| format!("图表请求失败：{e}"))?
             .error_for_status().map_err(|e| format!("图表接口暂不可用：{e}"))?;
         let mut bytes = Vec::new();
@@ -294,11 +310,13 @@ impl Charts {
 pub async fn stock_chart(view: Webview, app: AppHandle, symbol: String, period: String, force: Option<bool>, trading_date: Option<String>) -> Result<ChartData, String> {
     local(&view)?;
     let selection = app.state::<crate::Shared>().lock().unwrap().config.chart_source.clone();
-    app.state::<Charts>().fetch(&symbol, &period, force.unwrap_or(false), trading_date.as_deref().unwrap_or(""), &selection).await
+    let charts = app.state::<Charts>();
+    crate::window::while_visible(&app, charts.fetch(&symbol, &period, force.unwrap_or(false), trading_date.as_deref().unwrap_or(""), &selection)).await
 }
 
 #[tauri::command]
 pub async fn index_breadth(view: Webview, app: AppHandle, symbol: String) -> Result<IndexBreadth, String> {
     local(&view)?;
-    app.state::<Charts>().index_breadth(&symbol).await
+    let charts = app.state::<Charts>();
+    crate::window::while_visible(&app, charts.index_breadth(&symbol)).await
 }

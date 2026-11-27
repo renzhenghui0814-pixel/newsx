@@ -1,8 +1,8 @@
 use regex::Regex;
-use reqwest::{header, Client, Url};
+use reqwest::{header, Url};
 use scraper::{ElementRef, Html, Selector};
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::Mutex, time::Duration};
+use std::{collections::HashSet, sync::Mutex};
 
 pub use tokio::time::sleep;
 
@@ -14,29 +14,12 @@ const SNAPSHOT: &str = "https://solarhell.github.io/hot-search-crawler/latest.js
 const HEADLINES: &str = "https://www.cls.cn/v3/depth/home/assembled/1000?appName=CailianpressWeb&os=web&sv=8.7.9&sign=10bdc2da403ad7415bb639aa22dc6cd3";
 
 pub struct News {
-    client: Client,
-    media: Client,
     visitor: Mutex<String>,
 }
 
 impl News {
     pub fn new() -> Self {
         Self {
-            client: Client::builder()
-                .timeout(Duration::from_secs(12))
-                .build()
-                .expect("HTTP client"),
-            media: Client::builder()
-                .timeout(Duration::from_secs(25))
-                .redirect(reqwest::redirect::Policy::custom(|attempt| {
-                    if attempt.previous().len() < 5 && media_host(attempt.url()).is_some() {
-                        attempt.follow()
-                    } else {
-                        attempt.error("无效的媒体重定向")
-                    }
-                }))
-                .build()
-                .expect("media client"),
             visitor: Mutex::new(String::new()),
         }
     }
@@ -48,8 +31,7 @@ impl News {
         cookie: &str,
         mobile: bool,
     ) -> Result<String, String> {
-        let mut request = self
-            .client
+        let mut request = crate::http::api()
             .get(url)
             .header(header::USER_AGENT, if mobile { MOBILE } else { DESKTOP });
         if !referer.is_empty() {
@@ -440,8 +422,7 @@ impl News {
             .parse()
             .map_err(|_| "无效的媒体链接")?;
         let referer = media_host(&target).ok_or("未识别的媒体站点")?;
-        let mut builder = self
-            .media
+        let mut builder = crate::http::media()
             .get(target)
             .header(header::REFERER, referer)
             .header(header::USER_AGENT, DESKTOP);
@@ -512,7 +493,7 @@ pub fn article_url(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn media_host(url: &Url) -> Option<&'static str> {
+pub(crate) fn media_host(url: &Url) -> Option<&'static str> {
     if url.scheme() != "https"
         || !url.username().is_empty()
         || url.password().is_some()

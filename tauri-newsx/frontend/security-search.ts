@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
 type Security = { symbol: string; name: string; kind: 'stock' | 'index' };
-type Catalog = { items: Security[]; updated_at: number; source: string; refreshing: boolean; error: string | null; progress?: string | null };
+type Catalog = { items: Security[]; updated_at: number; source: string; refreshing: boolean; error: string | null; progress?: string | null; session?: string | null };
 const normalized = (value: string) => value.normalize('NFKC').replace(/\s/g, '').toUpperCase();
 const marketName: Record<string, string> = { SH: '沪', SZ: '深', BJ: '北' };
 const ROW_HEIGHT = 44;
@@ -11,6 +11,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className = '', 
 }
 
 export function mountSecuritySearch(watched: () => Set<string>, changed: (selected: Security | undefined, hint: string) => void) {
+  const session = crypto.randomUUID();
   const root = element('div', 'security-search');
   const field = element('input', 'security-query');
   field.type = 'text'; field.placeholder = '输入代码或名称'; field.autofocus = true;
@@ -21,15 +22,18 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
   const filters = element('div', 'security-filters');
   const tabs = element('div', 'exchange-tabs'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', '按交易所过滤');
   const status = element('span', 'security-catalog-status');
-  const retry = element('button', 'security-retry', '重试'); retry.type = 'button'; retry.hidden = true;
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-live', 'polite');
+  const retry = element('button', 'security-retry', '刷新数据源'); retry.type = 'button'; retry.disabled = true;
   const stateActions = element('div', 'security-catalog-actions'); stateActions.append(status, retry);
   const failure = element('p', 'security-catalog-error'); failure.hidden = true;
   const list = element('div', 'security-results'); list.id = 'security-results'; list.hidden = true;
   list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', '全部匹配证券');
   const spacer = element('div', 'security-results-spacer'); spacer.setAttribute('aria-hidden', 'true'); list.append(spacer);
   const empty = element('p', 'security-empty'); empty.hidden = true;
-  filters.append(tabs, stateActions); root.append(field, filters, failure, list, empty);
-  let catalog: Catalog = { items: [], updated_at: 0, source: '', refreshing: true, error: null };
+  filters.append(tabs); root.append(field, filters, stateActions, failure, list, empty);
+  let catalog: Catalog = { items: [], updated_at: 0, source: '', refreshing: false, error: null };
+  let loading = true, initialized = false;
   let prepared: { item: Security; name: string }[] = [];
   let matches: Security[] = [], active = -1, exchange = '', composing = false, disposed = false, frame = 0;
   let unlisten: UnlistenFn | undefined, stopProgress: UnlistenFn | undefined;
@@ -44,7 +48,7 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
     let hint = !query ? '输入代码或名称，搜索股票和指数'
       : !matches.length ? (catalog.refreshing ? '目录更新中，可继续输入' : '试试证券简称或部分代码')
         : `${matches.length.toLocaleString('zh-CN')} 个匹配` + (item ? ` · ${item.name}${watched().has(item.symbol) ? '已添加' : '，回车添加'}` : '，请选择');
-    if (!catalog.items.length && catalog.error) hint = '目录暂不可用，可点击重试';
+    if (!catalog.items.length) hint = loading ? '正在读取证券列表缓存' : catalog.refreshing ? '正在下载证券列表' : '请点击刷新数据源，下载证券列表';
     changed(selected(), hint);
   }
   function renderRows() {
@@ -80,10 +84,13 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
   function scheduleRows() { if (!frame) frame = requestAnimationFrame(renderRows); }
   function renderStatus() {
     const count = catalog.items.length.toLocaleString('zh-CN');
-    status.textContent = catalog.refreshing ? catalog.progress || (catalog.items.length ? '缓存 · 更新中' : '目录更新中')
-      : catalog.error ? (catalog.items.length ? count + ' 项 · 待更新' : '目录不可用') : count + ' 项';
+    status.textContent = loading ? '正在读取缓存…' : catalog.refreshing ? catalog.progress || '准备下载证券列表…'
+      : catalog.error ? (catalog.items.length ? count + ' 项 · 刷新失败' : '下载失败')
+      : catalog.items.length ? count + ' 项' : '尚未下载证券列表';
     status.title = [catalog.source, catalog.updated_at ? new Date(catalog.updated_at * 1000).toLocaleString('zh-CN') : '', catalog.error || ''].filter(Boolean).join(' · ');
-    retry.hidden = !catalog.error; retry.disabled = catalog.refreshing;
+    retry.disabled = loading || catalog.refreshing;
+    retry.textContent = catalog.refreshing ? '刷新中…' : '刷新数据源';
+    root.setAttribute('aria-busy', String(loading || catalog.refreshing));
     failure.hidden = !catalog.error;
     failure.textContent = catalog.error || '';
     failure.title = catalog.error || '';
@@ -105,12 +112,13 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
     empty.hidden = matches.length > 0;
     empty.textContent = !query && catalog.items.length ? '输入代码或名称，即时查看匹配结果。'
       : catalog.refreshing ? '正在更新证券目录，已加载的证券可先搜索。' : !catalog.items.length
-      ? '暂无可用目录，请点击上方重试。' : '未找到匹配证券，试试简称、部分代码或切换到“全部”。';
+      ? loading ? '正在读取证券列表缓存…' : '首次使用请点击“刷新数据源”下载证券列表。' : '未找到匹配证券，试试简称、部分代码或切换到“全部”。';
     renderStatus();
     renderRows(); scheduleRows(); announce();
   }
   function receive(data: Catalog) {
-    if (disposed) return;
+    if (disposed || (data.session && data.session !== session)) return;
+    loading = false;
     catalog = data;
     prepared = data.items.map(item => ({ item, name: normalized(item.name) }));
     filter(true);
@@ -140,9 +148,9 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
   });
   list.addEventListener('scroll', scheduleRows, { passive: true });
   retry.addEventListener('click', () => {
-    if (catalog.refreshing) return;
-    receive({ ...catalog, refreshing: true, error: null });
-    void invoke<Catalog>('refresh_security_catalog').then(receive, reason => {
+    if (loading || catalog.refreshing) return;
+    receive({ ...catalog, refreshing: true, error: null, progress: '准备下载证券列表…' });
+    void invoke<Catalog>('refresh_security_catalog', { session }).then(receive, reason => {
       receive({ ...catalog, refreshing: false, error: String(reason) });
     });
   });
@@ -151,16 +159,18 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
     try {
       // Subscribe before reading so completion during dialog creation is seen.
       let events = 0;
-      const stop = await listen<Catalog>('newsx:securities', event => { events++; receive(event.payload); });
+      const stop = await listen<Catalog>('newsx:securities', event => { if (event.payload.session === session) { events++; receive(event.payload); } });
       if (disposed) { stop(); return; }
       unlisten = stop;
-      const stopUpdates = await listen<{ progress: string }>('newsx:securities-progress', event => {
-        if (!disposed && catalog.refreshing) { catalog.progress = event.payload.progress; renderStatus(); }
+      const stopUpdates = await listen<{ progress: string; session: string }>('newsx:securities-progress', event => {
+        if (!disposed && event.payload.session === session && catalog.refreshing) { catalog.progress = event.payload.progress; renderStatus(); }
       });
       if (disposed) { stopUpdates(); return; }
       stopProgress = stopUpdates;
       const version = events;
-      const snapshot = await invoke<Catalog>('security_catalog');
+      const snapshot = await invoke<Catalog>('security_catalog', { session });
+      initialized = true;
+      if (disposed) { await invoke('release_security_catalog', { session }); return; }
       if (events === version) receive(snapshot);
     } catch (reason) {
       receive({ ...catalog, refreshing: false, error: String(reason) });
@@ -169,6 +179,11 @@ export function mountSecuritySearch(watched: () => Set<string>, changed: (select
   // The initial change callback runs after the caller has mounted its controls.
   queueMicrotask(() => { if (!disposed) filter(); });
   return { element: root, selected, dispose: () => {
+    if (disposed) return;
     disposed = true; unlisten?.(); stopProgress?.(); resize.disconnect(); cancelAnimationFrame(frame);
+    catalog = { items: [], updated_at: 0, source: '', refreshing: false, error: null };
+    prepared = []; matches = []; active = -1;
+    list.replaceChildren(); root.replaceChildren();
+    if (initialized) void invoke('release_security_catalog', { session }).catch(console.error);
   } };
 }
