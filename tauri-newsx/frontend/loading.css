@@ -1,0 +1,13 @@
+.website-loader { display: grid; justify-items: center; gap: 10px; padding: 28px 12px; text-align: center; color: var(--text); font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif; }
+.website-loader strong { font-weight: 500; }
+.website-loader .muted { color: var(--secondary); font-size: 12px; }
+.loading-deck { position: relative; width: 126px; height: 100px; margin-bottom: 10px; }
+.loading-news { position: absolute; left: 28px; top: 17px; width: 72px; height: 80px; padding: 12px; border: 1px solid var(--divider); border-radius: 12px; background: var(--card); transform-origin: 50% 90%; box-shadow: 0 4px 12px #0001; animation: news-relay 2400ms cubic-bezier(.45,0,.25,1) infinite; }
+.loading-news:nth-child(1) { --turn: -18deg; --shift: -22px; animation-delay: -1600ms; }
+.loading-news:nth-child(2) { --turn: 0deg; --shift: 0px; animation-delay: -800ms; }
+.loading-news:nth-child(3) { --turn: 18deg; --shift: 22px; }
+.loading-news-mark { display: grid; place-items: center; width: 24px; height: 24px; margin-bottom: 9px; border-radius: 7px; background: var(--accent); color: var(--canvas); font-size: 16px; font-weight: 700; }
+.loading-news i { display: block; height: 3px; margin-top: 5px; border-radius: 2px; background: var(--secondary); opacity: .5; }
+.loading-news i:last-child { width: 65%; }
+@keyframes news-relay { 0%, 100% { transform: translateX(var(--shift)) rotate(var(--turn)) translateY(0); opacity: .55; } 40% { transform: translateX(var(--shift)) rotate(var(--turn)) translateY(-14px); opacity: 1; } 65% { transform: translateX(var(--shift)) rotate(var(--turn)) translateY(0); opacity: .8; } }
+@media (prefers-reduced-motion: reduce) { .loading-news { animation: none; transform: translateX(var(--shift)) rotate(var(--turn)); } }

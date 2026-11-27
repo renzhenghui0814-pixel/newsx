@@ -1,0 +1,80 @@
+[
+  {
+    "id": "dark",
+    "name": "曜石",
+    "dark": true,
+    "canvas": "#000000",
+    "surface": "#171717",
+    "raised": "#222222",
+    "fg": "#f2f2f2",
+    "secondary": "#bdbdbd",
+    "border": "#373737",
+    "accent": "#8cc8ef",
+    "link": "#68d7ff"
+  },
+  {
+    "id": "dark-ocean",
+    "name": "深海",
+    "dark": true,
+    "canvas": "#0d1824",
+    "surface": "#162636",
+    "raised": "#20364a",
+    "fg": "#edf5ff",
+    "secondary": "#afc5d9",
+    "border": "#36516a",
+    "accent": "#83c9f4",
+    "link": "#8ddcff"
+  },
+  {
+    "id": "dark-plum",
+    "name": "暮紫",
+    "dark": true,
+    "canvas": "#1b1522",
+    "surface": "#282030",
+    "raised": "#372c42",
+    "fg": "#f6effa",
+    "secondary": "#cbbbd5",
+    "border": "#51405f",
+    "accent": "#d4b0ee",
+    "link": "#dfc1ff"
+  },
+  {
+    "id": "light",
+    "name": "云白",
+    "dark": false,
+    "canvas": "#eff3f6",
+    "surface": "#f9fbfc",
+    "raised": "#e7edf1",
+    "fg": "#213340",
+    "secondary": "#617480",
+    "border": "#d8e2e8",
+    "accent": "#397fbd",
+    "link": "#176da9"
+  },
+  {
+    "id": "light-jade",
+    "name": "竹青",
+    "dark": false,
+    "canvas": "#eaf2ef",
+    "surface": "#f6fbf8",
+    "raised": "#dcebe4",
+    "fg": "#203c33",
+    "secondary": "#526f63",
+    "border": "#c8dbd0",
+    "accent": "#25745a",
+    "link": "#176c53"
+  },
+  {
+    "id": "light-rose",
+    "name": "樱雾",
+    "dark": false,
+    "canvas": "#f6edf1",
+    "surface": "#fff8fb",
+    "raised": "#f1e0e8",
+    "fg": "#482e3c",
+    "secondary": "#7c5f6e",
+    "border": "#e2ccd7",
+    "accent": "#a34772",
+    "link": "#963762"
+  }
+]

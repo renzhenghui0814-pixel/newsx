@@ -1,0 +1,7 @@
+{
+  "identifier": "main",
+  "description": "Local NewsX interface",
+  "local": true,
+  "webviews": ["main"],
+  "permissions": ["core:event:default"]
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NewsX</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="shell">
+    <header id="app-header">
+      <div id="drag"><span id="brand"><span class="brand-mark">N</span><strong>NewsX</strong></span></div>
+      <nav id="tools" aria-label="窗口操作">
+        <button id="xiaohongshu" title="小红书" aria-label="小红书"><span class="asset-icon" style="--icon: url('./assets/xiaohongshu.svg')" aria-hidden="true"></span></button>
+        <button id="mode" title="模式切换" aria-label="模式切换"><span class="asset-icon" style="--icon: url('./assets/mode-normal.svg')" aria-hidden="true"></span></button>
+        <button id="theme" title="切换主题" aria-label="切换主题"><span class="symbol">&#xe706;</span></button>
+        <button id="opacity" title="调整透明度" aria-label="调整透明度"><span class="symbol">&#xe790;</span></button>
+        <button id="hide" title="关闭组件" aria-label="关闭组件"><span class="symbol">&#xe8bb;</span></button>
+      </nav>
+    </header>
+    <main id="content" aria-label="NewsX 内容"></main>
+    <div id="scrollbar" role="scrollbar" aria-label="页面滚动" aria-orientation="vertical" tabindex="0" hidden><div class="scroll-thumb"></div></div>
+    <dialog id="popup"></dialog>
+    <div class="resize east" data-edge="east"></div>
+    <div class="resize west" data-edge="west"></div>
+    <div class="resize south" data-edge="south"></div>
+    <div class="resize southeast" data-edge="south-east"></div>
+    <div class="resize southwest" data-edge="south-west"></div>
+  </div>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
