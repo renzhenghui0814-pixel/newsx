@@ -65,7 +65,7 @@ void setUsTime(Quote& q,const std::wstring& raw) {
     else if (minute>=360 && minute<1290) return;
     swprintf_s(q.time,L"%02d:%02d:%02d",minute/60,minute%60,sec);
 }
-void readUsSeries(const Object& node,Quote& q,UsVolume& out) {
+void readUsSeries(const Object& node,Quote& q,UsVolume& out,Intraday* chart=NULL) {
     Object series=child(node,L"data");
     int day=dateOf(text(series,L"date"));
     Array list=rows(series,L"data");
@@ -86,6 +86,10 @@ void readUsSeries(const Object& node,Quote& q,UsVolume& out) {
         if (slot<0 || slot>390) slot=(minute+1440-open)%1440;
         if (slot>390) continue;
         latest=std::max(latest,slot);
+        if (chart) {
+            chart->day=day;
+            chart->prices[slot]=price;
+        }
         // UsMinute timestamps are interval ends. 09:30 is the zero baseline;
         // 09:31 minus 09:30 belongs to the first Yahoo bar (09:30).
         if (!(fields>>total) || (total!=0 && !valid(total))) continue;
@@ -184,10 +188,27 @@ struct Session {
         }
     }
 };
-bool usMinutes(int id,HANDLE stop,Intraday& chart) {
-    PCWSTR ticker=id==Dow ? L"^DJI" : L"^IXIC";
+bool tencentMinutes(HANDLE stop,Intraday& chart) {
+    wchar_t code[9],path[160];
+    swprintf_s(code,L"us%s",chart.symbol+2);
+    swprintf_s(path,L"/appstock/app/UsMinute/query?code=%s&_=%I64d",code,_time64(NULL));
+    Object root;
+    if (!download(L"web.ifzq.gtimg.cn",path,L"https://gu.qq.com/",stop,root)) return false;
+    Object node=child(child(root,L"data"),code);
+    if (!node) return false;
+    chart.previous=number(node,L"prec");
+    if (!valid(chart.previous)) chart.previous=value(rows(child(node,L"qt"),code),4);
+    if (!valid(chart.previous)) return false;
+    Quote q={};
+    UsVolume volumes={};
+    readUsSeries(node,q,volumes,&chart);
+    volumes.apply(chart);
+    return chart.day>0;
+}
+bool usMinutes(HANDLE stop,Intraday& chart) {
+    PCWSTR ticker=yahooTicker(chart.symbol);
     wchar_t path[128];
-    swprintf_s(path,L"/v8/finance/chart/%%5E%s?range=1d&interval=1m",ticker+1);
+    swprintf_s(path,L"/v8/finance/chart/%s%s?range=1d&interval=1m",ticker[0]==L'^' ? L"%5E" : L"",ticker+(ticker[0]==L'^'));
     for (int host=0;host<2 && WaitForSingleObject(stop,0)==WAIT_TIMEOUT;++host) {
         Object root;
         if (!download(host ? L"query2.finance.yahoo.com" : L"query1.finance.yahoo.com",path,
@@ -245,7 +266,9 @@ bool usMinutes(int id,HANDLE stop,Intraday& chart) {
 }
 }
 bool crossMinutes(int id,HANDLE stop,Intraday& chart) {
-    return id==Gold ? goldMinutes(stop,chart) : usMinutes(id,stop,chart);
+    if (id==Gold) return goldMinutes(stop,chart);
+    if (usMinutes(stop,chart)) return true;
+    return usStock(chart.symbol) && WaitForSingleObject(stop,0)==WAIT_TIMEOUT && tencentMinutes(stop,chart);
 }
 void ChartWorker::runQuotes() {
     HRESULT hr=RoInitialize(RO_INIT_MULTITHREADED);

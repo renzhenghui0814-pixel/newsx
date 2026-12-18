@@ -155,11 +155,13 @@ double cell(const Array& row,int i) {
     return SUCCEEDED(row->GetStringAt(i,s.GetAddressOf())) ? _wtof(s.GetRawBuffer(NULL)) : 0;
 }
 // Preserve both ends of a cached series when providers roll over at different times.
-bool mergeHistory(Bars& fresh,const Bars& old) {
+bool mergeHistory(Bars& fresh,const Bars& old,bool allowSeparate=false) {
     if (fresh.empty()) return false;
     if (old.empty()) return true;
-    if (fresh.back().day<old.front().day || fresh.front().day>old.back().day) return false;
-    if (fresh.back().day<old.back().day && fresh.front().day>=old.front().day) return false;
+    if (!allowSeparate) {
+        if (fresh.back().day<old.front().day || fresh.front().day>old.back().day) return false;
+        if (fresh.back().day<old.back().day && fresh.front().day>=old.front().day) return false;
+    }
     Bars merged;
     merged.reserve(std::max(fresh.size(),old.size()));
     size_t i=0,j=0;
@@ -224,6 +226,7 @@ bool fetch(const ChartWorker& w,PCWSTR symbol,const History& old,bool east,Bars&
             if (!download(L"web.ifzq.gtimg.cn",path,L"https://gu.qq.com/",w.stop,root)) return false;
             std::wstring key=us ? std::wstring(L"us.")+(code+2) : std::wstring(code);
             Object node=child(child(root,L"data"),key.c_str());
+            if (!node && usStock(symbol)) node=child(child(root,L"data"),code);
             list=rows(node,L"day");
             if (!list && us) list=rows(node,L"qfqday");
         }
@@ -267,14 +270,14 @@ bool fetch(const ChartWorker& w,PCWSTR symbol,const History& old,bool east,Bars&
             all.insert(all.begin(),old.days.begin(),old.days.begin()+first);
             break;
         }
-        if (east || (!us && (i<640 || all.front().day<=19900101)) || all.front().day<=18960101) break;
+        if (east || (usStock(symbol) && i<640) || (!us && (i<640 || all.front().day<=19900101)) || all.front().day<=18960101) break;
         if (page==79) return false;
         int prior=utcDate((calendarDay(all.front().day)-1)*86400-UnixEpoch);
         if (!prior) break;
         swprintf_s(cursor,L"%04d-%02d-%02d",prior/10000,prior/100%100,prior%100);
     }
     if (us) {
-        if (all.size()<=640 || all.size()>MaxBars || !mergeHistory(all,old.days)) return false;
+        if (all.empty() || (usIndex(symbol) && all.size()<=640) || all.size()>MaxBars || !mergeHistory(all,old.days)) return false;
         result.swap(all);
         return true;
     }
@@ -283,17 +286,102 @@ bool fetch(const ChartWorker& w,PCWSTR symbol,const History& old,bool east,Bars&
     result.swap(all);
     return true;
 }
+// CSI publishes 899050 without the BJ prefix. Keep the local BJ899050
+// key so that week/month aggregation and the chart cache stay consistent.
+bool beijing50(const ChartWorker& w,const Bars& old,Bars& out) {
+    int end=today(),start=old.size()<2 ? 20220429 : old[old.size()>10 ? old.size()-10 : 0].day;
+    if (start>end) return false;
+    Bars days;
+    for (int year=end/10000;year>=start/10000;--year) {
+        int first=std::max(start,year*10000+101),last=std::min(end,year*10000+1231);
+        wchar_t path[180];
+        swprintf_s(path,L"/csindex-home/perf/index-perf?indexCode=899050&startDate=%d&endDate=%d",first,last);
+        Object root;
+        if (WaitForSingleObject(w.stop,0)!=WAIT_TIMEOUT ||
+            !download(L"www.csindex.com.cn",path,L"https://www.csindex.com.cn/",w.stop,root)) return false;
+        Array list=rows(root,L"data");
+        if (!list) return false;
+        Object row;
+        for (unsigned i=0;i<367 && SUCCEEDED(list->GetObjectAt(i,row.ReleaseAndGetAddressOf()));++i) {
+            if (number(row,L"indexCode")!=899050) return false;
+            Bar b={dateOf(text(row,L"tradeDate")),number(row,L"open"),number(row,L"high"),
+                   number(row,L"low"),number(row,L"close"),number(row,L"tradingVol"),
+                   number(row,L"tradingValue")*1e8};
+            if (!b.day) {
+                double date=number(row,L"tradeDate");
+                if (date>=first && date<=last) b.day=int(date);
+            }
+            if (b.day>=first && b.day<=last && usable(b)) days.push_back(b);
+        }
+    }
+    std::sort(days.begin(),days.end(),[](const Bar& a,const Bar& b){ return a.day<b.day; });
+    days.erase(std::unique(days.begin(),days.end(),[](const Bar& a,const Bar& b){ return a.day==b.day; }),days.end());
+    out.swap(days);
+    return !out.empty();
+}
+bool sinaBeijing(const ChartWorker& w,PCWSTR symbol,Bars& out) {
+    wchar_t path[180];
+    swprintf_s(path,L"/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=bj%s&scale=240&ma=no&datalen=2000",symbol+2);
+    Object root;
+    std::string body;
+    if (WaitForSingleObject(w.stop,0)!=WAIT_TIMEOUT ||
+        !download(L"money.finance.sina.com.cn",path,L"https://finance.sina.com.cn/",w.stop,root,NULL,&body) ||
+        !parseJson("{\"days\":"+body+"}",root)) return false;
+    Array list=rows(root,L"days");
+    Object row;
+    Bars days;
+    for (unsigned i=0;list && i<2000 && SUCCEEDED(list->GetObjectAt(i,row.ReleaseAndGetAddressOf()));++i) {
+        Bar b={dateOf(text(row,L"day")),number(row,L"open"),number(row,L"high"),number(row,L"low"),
+               number(row,L"close"),number(row,L"volume"),number(row,L"amount")};
+        if (usable(b) && (days.empty() || b.day>days.back().day)) days.push_back(b);
+    }
+    out.swap(days);
+    return !out.empty();
+}
+bool beijingHistory(const ChartWorker& w,PCWSTR code,const History& old,Bars& out,bool& east) {
+    // Tencent can report success for a single live candle, with every
+    // historical page empty. Fetch each series independently of that cache.
+    History empty;
+    Bars days,latest;
+    if (w.provider==Eastmoney) {
+        east=fetch(w,code,empty,true,days) && days.size()>1;
+        if (!east) days.clear();
+    }
+    if (days.empty()) sinaBeijing(w,code,days);
+    if (days.size()<2 && !wcscmp(code,L"BJ899050")) {
+        Bars index;
+        if (beijing50(w,old.days,index) && index.size()>days.size()) days.swap(index);
+    }
+    if (days.size()<2 && w.provider==Auto) {
+        Bars backup;
+        if (fetch(w,code,empty,true,backup) && backup.size()>days.size()) {
+            days.swap(backup);
+            east=true;
+        }
+    }
+    // Sina normally ends on the previous session. Only take a newer
+    // Tencent tail; do not replace completed bars with rounded live data.
+    if ((days.empty() || days.back().day<today()) && fetch(w,code,empty,false,latest)) {
+        for (size_t i=0;i<latest.size();++i)
+            if (days.empty() || latest[i].day>days.back().day) days.push_back(latest[i]);
+    }
+    if (days.empty() || (days.size()==1 && old.days.size()<2)) return false;
+    if (!mergeHistory(days,old.days,true)) return false;
+    out.swap(days);
+    return true;
+}
 Object firstObject(const Array& array) {
     Object result;
     if (array) array->GetObjectAt(0,&result);
     return result;
 }
 bool usDaily(const ChartWorker& w,PCWSTR code,const Bars& old,Bars& out) {
-    PCWSTR ticker=!wcscmp(code,L"USDJI") ? L"^DJI" : L"^IXIC";
+    PCWSTR ticker=yahooTicker(code);
     // Request the full range even when a short Tencent cache is present.
     const LONGLONG from=-2335219200LL;
     wchar_t path[256];
-    swprintf_s(path,L"/v8/finance/chart/%%5E%s?period1=%I64d&period2=%I64d&interval=1d",ticker+1,from,_time64(NULL));
+    swprintf_s(path,L"/v8/finance/chart/%s%s?period1=%I64d&period2=%I64d&interval=1d",
+        ticker[0]==L'^' ? L"%5E" : L"",ticker+(ticker[0]==L'^'),from,_time64(NULL));
     for (int host=0;host<2 && WaitForSingleObject(w.stop,0)==WAIT_TIMEOUT;++host) {
         Object root;
         if (!download(host ? L"query2.finance.yahoo.com" : L"query1.finance.yahoo.com",path,
@@ -313,7 +401,7 @@ bool usDaily(const ChartWorker& w,PCWSTR code,const Bars& old,Bars& out) {
                    cell(open,i),cell(high,i),cell(low,i),cell(close,i),volume ? cell(volume,i) : 0,0};
             if (usable(b) && (bars.empty() || b.day>bars.back().day)) bars.push_back(b);
         }
-        if (bars.size()<=640 || !mergeHistory(bars,old)) continue;
+        if (bars.empty() || (usIndex(code) && bars.size()<=640) || !mergeHistory(bars,old)) continue;
         out.swap(bars);
         return true;
     }
@@ -344,13 +432,15 @@ ULONGLONG prepare(ChartWorker& w,int id,bool refresh,PCWSTR code) {
         info.counts[p]=barCountOnDisk(chartPath(w.directory,code,Period(p)),&stamp);
         rebuild[p]=!info.counts[p] || CompareFileTime(&stamp,&dayStamp)<0;
     }
-    if (!american(code) && info.counts[Daily] && !refresh && !rebuild[Weekly] && !rebuild[Monthly]) {
+    bool bj=!wcsncmp(code,L"BJ",2);
+    bool repair=bj && info.counts[Daily]==1;
+    if (!repair && !american(code) && info.counts[Daily] && !refresh && !rebuild[Weekly] && !rebuild[Monthly]) {
         publish(w,info,code);
         return 1; // Eligible for an incremental update when first viewed.
     }
     History h;
     restore(path,w.directory,code,h);
-    bool download=refresh || h.days.empty() || (american(code) && h.days.front().day>=19900101);
+    bool download=refresh || repair || (bj && h.days.size()==1) || h.days.empty() || (american(code) && h.days.front().day>=19900101);
     bool changed=!info.counts[Daily];
     if (download) {
         Bars bars;
@@ -363,6 +453,8 @@ ULONGLONG prepare(ChartWorker& w,int id,bool refresh,PCWSTR code) {
                 east=true;
                 ok=fetch(w,code,h,true,bars);
             }
+        } else if (bj) {
+            ok=beijingHistory(w,code,h,bars,east);
         } else {
             east=w.provider==Eastmoney || !fetch(w,code,h,false,bars);
             ok=!east || (w.provider!=Tencent && fetch(w,code,h,true,bars));
@@ -411,7 +503,7 @@ void ChartWorker::runHistory() {
             next[active]=prepare(*this,active,true,symbols.codes[active]);
             continue;
         }
-        while (cursor<count && (!*symbols.codes[cursor] || next[cursor])) ++cursor;
+        while (cursor<count && (!*symbols.codes[cursor] || usStock(symbols.codes[cursor]) || next[cursor])) ++cursor;
         if (cursor<count) {
             next[cursor]=prepare(*this,cursor,false,symbols.codes[cursor]);
             ++cursor;

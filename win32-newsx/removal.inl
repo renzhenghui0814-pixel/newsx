@@ -63,7 +63,7 @@ void draw() {
     label(saveFailed ? L"保存失败，未删除。请重试。" : L"确定从自选列表中删除以下证券吗？",
           Body,44,y+73,304,saveFailed ? ui.red : ui.ink);
     box(44,y+91,304,32,7,ui.highlight);
-    label(name[0] ? name : L"证券代码",Heading,55,y+107,180,ui.ink);
+    headlines::textBlock(name[0] ? name : L"证券代码",Heading,55,y+97,180,21,ui.ink);
     label(symbol,Label,237,y+107,100,ui.muted,right);
     Bounds cancel=area(Cancel),accept=area(Accept);
     box(cancel.x,cancel.y,cancel.w,cancel.h,8,hover==Cancel ? ui.highlight : ui.background);
@@ -104,7 +104,7 @@ void action(HWND hwnd,int id) {
         }
         if (detail>=0) selectDetail(-1);
         client.watchList(list);
-        watchOffset=std::min(watchOffset,std::max(0,list.watchCount-MaxRows));
+        watchOffset=std::min(watchOffset,std::max(0,filteredWatch()-MaxRows));
     }
     close(hwnd);
 }

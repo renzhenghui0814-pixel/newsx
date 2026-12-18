@@ -4,7 +4,7 @@
 #include <ctime>
 
 namespace market {
-const unsigned Version=0x4E580009;
+const unsigned Version=0x4E58000B;
 const int Indices=3, Gold=3, Dow=4, Nasdaq=5, Fixed=6, MaxWatch=256, Capacity=MaxWatch+Fixed;
 enum State { Starting, NoFront, Connecting, Subscribed, Disconnected, LoginError,
              SubscriptionError, StartError, Stopped, InvalidConfig };
@@ -38,7 +38,27 @@ struct Depth {
 };
 inline bool cross(int id) { return id>=Gold && id<Fixed; }
 inline bool gold(PCWSTR code) { return !wcscmp(code,L"AU9999"); }
-inline bool american(PCWSTR code) { return !wcscmp(code,L"USDJI") || !wcscmp(code,L"USIXIC"); }
+inline bool american(PCWSTR code) { return !wcsncmp(code,L"US",2); }
+inline bool usIndex(PCWSTR code) { return !wcscmp(code,L"USDJI") || !wcscmp(code,L"USIXIC"); }
+inline bool usStock(PCWSTR code) { return american(code) && !usIndex(code); }
+inline bool validTicker(PCWSTR ticker) {
+    size_t n=wcslen(ticker);
+    if (!n || n>6 || ticker[0]<L'A' || ticker[0]>L'Z' || ticker[n-1]==L'-') return false;
+    for (size_t i=1;i<n;++i)
+        if ((ticker[i]<L'A' || ticker[i]>L'Z') && (ticker[i]!=L'-' || ticker[i-1]==L'-')) return false;
+    return true;
+}
+inline bool validSymbol(PCWSTR code) {
+    if (american(code)) return validTicker(code+2);
+    return wcslen(code)==8 && (!wcsncmp(code,L"SH",2) || !wcsncmp(code,L"SZ",2) ||
+        !wcsncmp(code,L"BJ",2)) && wcsspn(code+2,L"0123456789")==6;
+}
+inline PCWSTR yahooTicker(PCWSTR code) {
+    return !wcscmp(code,L"USDJI") ? L"^DJI" : !wcscmp(code,L"USIXIC") ? L"^IXIC" : code+2;
+}
+inline int venue(PCWSTR code) {
+    return american(code) ? 4 : code[0]==L'B' ? 3 : code[1]==L'H' ? 1 : 2;
+}
 const int Minutes=663;
 inline int slots(PCWSTR code) { return gold(code) ? Minutes : american(code) ? 391 : 242; }
 // US regular trading hours fall entirely on one side of a DST transition.
@@ -95,7 +115,12 @@ struct Symbols {
         return -1;
     }
 };
+struct LogoList {
+    int count;
+    wchar_t codes[16][9];
+};
 struct Commands {
+    LogoList logos;
     LONGLONG articleId;
     unsigned articleRequest;
     LONG selected[3];
@@ -157,6 +182,7 @@ struct UsVolume {
     }
 };
 struct Channel {
+    unsigned logoRevision;
     UsVolume usVolume[2];
     HotStatus hot;
     NewsStatus news;

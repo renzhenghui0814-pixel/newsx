@@ -1,5 +1,4 @@
 ﻿// Included in detailView. Keep a separate window for each period of this symbol.
-const float plotLeft=65, plotRight=371, plotWidth=plotRight-plotLeft;
 struct Window {
     int span,offset;
     Window() : span(65),offset(0) {}
@@ -81,10 +80,10 @@ double average(const market::BarWindow& bars,int end,int n) {
     for (int i=end-n+1;i<=end;++i) sum+=bars[i].close;
     return sum/n;
 }
-void tooltip(const market::Bar& b,float x,int digits) {
+void tooltip(const market::Bar& b,double previous,float x,int digits) {
     float left=x>216 ? 69.0f : 252.0f;
-    box(left,248,116,134,10,ui.background);
-    box(left,248,116,134,10,ui.border,true);
+    box(left,248,116,151,10,ui.background);
+    box(left,248,116,151,10,ui.border,true);
     stroke(left+9,274.5f,left+107,274.5f,ui.line,1);
     wchar_t date[24];
     swprintf_s(date,L"%04d-%02d-%02d",b.day/10000,b.day/100%100,b.day%100);
@@ -95,10 +94,15 @@ void tooltip(const market::Bar& b,float x,int digits) {
         wchar_t value[48];
         if (i>=4) quantity(value,values[i]);
         else swprintf_s(value,L"%.*f",digits,values[i]);
-        float y=285+i*16.8f;
+        float y=285+(i>=4 ? i+1 : i)*16.8f;
         label(titles[i],Small,left+10,y,20,ui.muted);
         label(value,Small,left+23,y,83,ui.ink,right);
     }
+    wchar_t change[48]=L"—";
+    if (market::valid(previous))
+        swprintf_s(change,L"%+.2f%%",100*(b.close-previous)/previous);
+    label(L"涨跌幅",Small,left+10,352.2f,40,ui.muted);
+    label(change,Small,left+50,352.2f,56,tone(b.close,previous),right);
 }
 void candles(const market::Quote& q) {
     const market::HistoryInfo& h=client.history();
@@ -121,7 +125,7 @@ void candles(const market::Quote& q) {
         return;
     }
     int digits=market::precision(q.symbol);
-    float step=plotWidth/(w.span+1),start=plotLeft+step*0.5f;
+    float step=plotWidth/w.span,start=plotLeft+step*0.5f;
     float widthBody=std::max(1.0f,step*0.72f);
     const int lengths[]={5,10,30};
     const UINT colors[]={lightMode ? 0x995A00u : 0xF6C36Au,ui.accent,lightMode ? 0x8140AEu : 0xCB97FFu};
@@ -141,14 +145,10 @@ void candles(const market::Quote& q) {
     const auto yOf=[=](double value)->float { return bottom-float((value-low)/(high-low))*(bottom-top); };
     for (int i=0;i<=4;++i) {
         double value=high-(high-low)*i/4;
-        wchar_t text[48];
-        swprintf_s(text,L"%.*f",digits,value);
-        label(text,Tiny,12,yOf(value),49,ui.muted,right);
         stroke(plotLeft,yOf(value),plotRight,yOf(value),ui.line,0.8f);
     }
     float base=end-23;
     stroke(plotLeft,bottom+4,plotRight,bottom+4,ui.line,1);
-    label(L"成交量",Tiny,13,(base+bottom)/2,47,ui.muted,right);
     for (int i=first;i<=last;++i) {
         const market::Bar& b=bars[i];
         UINT c=b.close>=b.open ? ui.up : ui.down;
@@ -162,17 +162,24 @@ void candles(const market::Quote& q) {
         for (int j=0;j<3;++j)
             if (ma[i-1][j] && ma[i][j])
                 stroke(start+(i-1)*step,yOf(ma[i-1][j]),start+i*step,yOf(ma[i][j]),colors[j],1.15f);
+    for (int i=0;i<=4;++i) {
+        double value=high-(high-low)*i/4;
+        wchar_t text[48];
+        swprintf_s(text,L"%.*f",digits,value);
+        axisLabel(text,yOf(value),ui.muted);
+    }
+    axisLabel(L"成交量",bottom+15,ui.muted);
     for (int i=0;i<3;++i) {
         if (i==1 && last-first<3) continue;
         if (i==2 && first==last) continue;
         int day=bars[first+(last-first)*i/2].day;
         wchar_t date[24];
         swprintf_s(date,L"%04d-%02d-%02d",day/10000,day/100%100,day%100);
-        label(date,Tiny,plotLeft+i*(plotWidth-24)/2-32,end-12,64,ui.muted,center);
+        timeLabel(date,i,end-12);
     }
     int selected=focusBar;
     if (selected<0 && !dragging && tracking && inPlot(pointerX,pointerY))
-        selected=first+int((pointerX-plotLeft)/step);
+        selected=first+std::min(w.span-1,int((pointerX-plotLeft)/step));
     bool inspect=selected>=first && selected<=last;
     if (!inspect) selected=last;
     for (int j=0;j<3;++j) {
@@ -186,6 +193,6 @@ void candles(const market::Quote& q) {
         float x=start+step*(selected-first),y=yOf(bars[selected].close);
         stroke(x,top,x,base,ui.muted,0.8f);
         stroke(plotLeft,y,plotRight,y,ui.muted,0.8f);
-        tooltip(bars[selected],x,digits);
+        tooltip(bars[selected],selected>bars.start ? bars[selected-1].close : 0,x,digits);
     }
 }

@@ -16,6 +16,8 @@ public:
     void requestHot(int minutes=0);
     void requestNews(int first,bool refresh=false,int minutes=0);
     bool requestCatalog(bool force);
+    void requestLogos(const LogoList& list);
+    unsigned logoRevision() const { return logoRevision_; }
     const CatalogStatus& catalog() const { return catalog_; }
     void select(int id,Period period=Minute);
     State state() const { return state_; }
@@ -49,6 +51,9 @@ private:
     HotStatus hot_;
     HANDLE hotRequest_;
     HANDLE newsRequest_,watchRequest_;
+    HANDLE logoRequest_;
+    LogoList requestedLogos_;
+    unsigned logoRevision_;
     Commands* commands_;
     bool listEdited_;
     std::wstring names_[Capacity];

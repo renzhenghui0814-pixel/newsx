@@ -4,6 +4,7 @@
 #include "intraday.h"
 #include "catalog.h"
 #include "news.h"
+#include "stock_logo.h"
 #include <imm.h>
 #pragma comment(lib,"imm32.lib")
 #include <thread>
@@ -62,7 +63,7 @@ class Feed : public CTORATstpXMdSpi {
             if (!cross(i)) subscribe(current.codes[i],true);
     }
     void subscribe(PCWSTR symbol,bool enable) {
-        if (!api_ || !*symbol) return;
+        if (!api_ || !*symbol || american(symbol)) return;
         char code[7]={};
         for (int j=0;j<6;++j) code[j]=char(symbol[j+2]);
         char* ids[]={code};
@@ -209,7 +210,7 @@ public:
     }
 };
 
-int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,Commands* commands,HANDLE historyRequest,HANDLE catalogRequest,HANDLE watchRequest,HANDLE newsRequest,HANDLE hotRequest) {
+int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,Commands* commands,HANDLE historyRequest,HANDLE catalogRequest,HANDLE watchRequest,HANDLE newsRequest,HANDLE hotRequest,HANDLE logoRequest) {
     LONG* selected=commands->selected;
     Settings config;
     Symbols symbols;
@@ -231,6 +232,8 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
     Feed feed(data,wake,mutex);
     if (configured) feed.start(config);
     ChartWorker charts={channel,mutex,changed,stop,request,selected,config.directory,config.provider};
+    stocklogo::Worker logos={channel,commands,mutex,changed,stop,logoRequest,config.directory};
+    std::thread logoThread(&stocklogo::Worker::run,&logos);
     std::thread quotesThread(&ChartWorker::runQuotes,&charts);
     std::thread chartThread(&ChartWorker::run,&charts);
     ChartWorker history={channel,mutex,changed,stop,historyRequest,selected+1,config.directory,config.provider};
@@ -286,6 +289,7 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
     feed.flushNames(config);
     CloseHandle(wake);
     SetEvent(stop);
+    logoThread.join();
     quotesThread.join();
     chartThread.join();
     historyThread.join();
@@ -298,15 +302,15 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
 }
 int wmain(int argc,wchar_t** argv) {
     ImmDisableIME(0);
-    if (argc!=13 || wcstoul(argv[12],NULL,10)!=market::Version) return 1;
-    HANDLE handles[11];
-    for (int i=0;i<11;++i) handles[i]=reinterpret_cast<HANDLE>(_wcstoui64(argv[i+1],NULL,16));
+    if (argc!=14 || wcstoul(argv[13],NULL,10)!=market::Version) return 1;
+    HANDLE handles[12];
+    for (int i=0;i<12;++i) handles[i]=reinterpret_cast<HANDLE>(_wcstoui64(argv[i+1],NULL,16));
     market::Channel* view=static_cast<market::Channel*>(
         MapViewOfFile(handles[0],FILE_MAP_WRITE,0,0,sizeof(market::Channel)));
     market::Commands* selected=static_cast<market::Commands*>(MapViewOfFile(handles[5],FILE_MAP_WRITE,0,0,sizeof(market::Commands)));
     if (!view || !selected) return 2;
     HRESULT hr=RoInitialize(RO_INIT_MULTITHREADED);
-    int rc=market::run(view,handles[1],handles[2],handles[3],handles[4],selected,handles[6],handles[7],handles[8],handles[9],handles[10]);
+    int rc=market::run(view,handles[1],handles[2],handles[3],handles[4],selected,handles[6],handles[7],handles[8],handles[9],handles[10],handles[11]);
     if (SUCCEEDED(hr)) RoUninitialize();
     UnmapViewOfFile(selected);
     UnmapViewOfFile(view);

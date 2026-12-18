@@ -1,6 +1,6 @@
 ﻿// Modal panel drawn in the same Direct2D target as the watch list.
 // The single child edit control provides native selection, paste and IME.
-enum EditorTarget { CancelEdit=100, SaveEdit, DismissEdit, RefreshList, SourceBase=110, MatchBase=120 };
+enum EditorTarget { CancelEdit=100, SaveEdit, DismissEdit, RefreshList, EditVenue=104, SourceBase=110, MatchBase=120 };
 float editorHeight() { return editing->adding ? 510.0f : 314.0f; }
 float editorTop() { return (height-editorHeight())/2; }
 Bounds editBounds(int id) {
@@ -9,12 +9,14 @@ Bounds editBounds(int id) {
     if (id==SaveEdit) return Bounds{200,bottom-52,148,35};
     if (id==CancelEdit) return Bounds{44,bottom-52,148,35};
     if (id==RefreshList) return Bounds{242,120+top,106,28};
-    if (id>=MatchBase) return Bounds{44,153+top+(id-MatchBase)*38,304,37};
+    if (id>=MatchBase) return Bounds{44,182+top+(id-MatchBase)*34,304,33};
+    if (id>=EditVenue && id<EditVenue+VenueCount) return Bounds{44+61.0f*(id-EditVenue),top+151,59,26};
     return Bounds{44+103.0f*(id-SourceBase),top+188,98,33};
 }
 int editorHit(float x,float y) {
     for (int i=CancelEdit;i<=DismissEdit;++i) if (editBounds(i).contains(x,y)) return i;
     if (editing->adding) {
+        for (int i=EditVenue;i<EditVenue+VenueCount;++i) if (editBounds(i).contains(x,y)) return i;
         if (client.state()!=market::Stopped && client.catalog().state!=market::CatalogBusy && editBounds(RefreshList).contains(x,y)) return RefreshList;
         for (int i=0;i<7 && i+editing->offset<int(editing->matches.size());++i)
             if (editBounds(MatchBase+i).contains(x,y)) return MatchBase+i;
@@ -41,37 +43,40 @@ void drawEditor() {
     label(e.adding ? L"添加自选" : L"行情站点",Heading,44,top+27,215,ui.ink);
     icons::button(icons::Close,DismissEdit,editBounds(DismissEdit));
     stroke(44,top+49,348,top+49,ui.line,1);
-    label(e.adding ? L"证券代码或名称" : L"XMD 五档行情前置",Label,44,top+65,300,ui.muted);
+    label(e.adding ? L"代码、中文名或英文名  ·  英伟达 / NVDA" : L"XMD 五档行情前置",Label,44,top+65,300,ui.muted);
     box(44,top+79,304,38,8,ui.background);
     box(44,top+79,304,38,8,GetFocus()==e.input ? ui.accent : ui.line,true);
     if (e.adding) {
         const market::CatalogStatus& state=client.catalog();
         wchar_t info[80];
         bool busy=state.state==market::CatalogBusy && client.state()!=market::Stopped;
-        if (busy && state.pages) swprintf_s(info,L"%s目录  %d / %d 页",state.group ? L"指数" : L"股票",state.page,state.pages);
-        else if (busy) wcscpy_s(info,L"正在加载证券目录…");
+        if (busy && state.pages) swprintf_s(info,L"%s目录  %d / %d 页",market::groupName(state.group),state.page,state.pages);
+        else if (busy) swprintf_s(info,L"正在刷新%s目录…",market::groupName(state.group));
         else if (e.catalog.day()) swprintf_s(info,L"%02d/%02d 缓存  ·  %u 条匹配",
                         e.catalog.day()/100%100,e.catalog.day()%100,unsigned(e.matches.size()));
+        else if (e.catalog.count()) swprintf_s(info,L"本地缓存  ·  %u 条匹配",unsigned(e.matches.size()));
         else wcscpy_s(info,L"暂无证券缓存");
         label(info,Small,45,top+134,195,ui.muted);
         if (hover==RefreshList) box(242,top+120,106,28,7,ui.highlight);
         icons::draw(icons::Refresh,261,top+134,busy ? ui.muted : ui.accent,16);
         label(busy ? L"刷新中…" : L"刷新数据源",Small,275,top+134,70,busy ? ui.muted : ui.accent);
+        for (int i=0;i<VenueCount;++i)
+            venueTab(editBounds(EditVenue+i),i,i==e.filter,hover==EditVenue+i);
         for (int i=0;i<7 && i+e.offset<int(e.matches.size());++i) {
             int row=i+e.offset;
             Bounds b=editBounds(MatchBase+i);
-            const market::Security& item=e.catalog[e.matches[row]];
+            const market::Security& item=*e.matches[row];
             bool active=e.choice==row;
             if (active || hover==MatchBase+i) box(b.x,b.y,b.w,b.h,6,active ? ui.active : ui.highlight);
-            label(item.name,Body,53,b.y+18,179,active ? ui.accent : ui.ink);
-            label(item.symbol,Label,232,b.y+18,101,active ? ui.accent : ui.muted,right);
+            headlines::textBlock(e.catalog.nameOf(item.symbol),Body,53,b.y+8,194,21,active ? ui.accent : ui.ink);
+            label(item.symbol,Label,249,b.y+18,84,active ? ui.accent : ui.muted,right);
         }
         if (e.matches.size()>7) {
-            float unit=265.0f/float(e.matches.size());
+            float unit=237.0f/float(e.matches.size());
             float h=std::max(14.0f,unit*7);
-            box(345,top+153+(265-h)*e.offset/float(e.matches.size()-7),3,h,1.5f,ui.muted);
+            box(345,top+182+(237-h)*e.offset/float(e.matches.size()-7),3,h,1.5f,ui.muted);
         }
-        if (e.matches.empty()) label(L"可直接输入完整代码，例如 SH600519",Label,44,top+279,304,ui.muted,center);
+        if (e.matches.empty()) label(L"可直接输入代码，如 SH600519 或 AAPL",Label,44,top+279,304,ui.muted,center);
         if (e.error.empty()) {
             bool failed=state.state==market::CatalogFailed || client.state()==market::Stopped;
             LPCWSTR cause=state.error[0] ? state.error : L"刷新失败，仍可使用缓存或完整代码";
@@ -93,6 +98,9 @@ void editorAction(HWND hwnd,int id) {
     if (id==RefreshList) {
         e.error.clear();
         if (!client.requestCatalog(true)) e.error=L"暂时无法刷新证券目录";
+    } else if (id>=EditVenue && id<EditVenue+VenueCount) {
+        e.filter=id-EditVenue;
+        e.search();
     } else if (id>=MatchBase) {
         int row=e.offset+id-MatchBase;
         if (row<int(e.matches.size())) e.choice=row;
@@ -105,7 +113,8 @@ void editorAction(HWND hwnd,int id) {
         if (save && adding) {
             PCWSTR code=e.data.codes[e.data.watch[e.data.watchCount-1]];
             client.watchList(e.data,e.catalog.nameOf(code));
-            watchOffset=std::max(0,e.data.watchCount-MaxRows);
+            watchVenue=e.filter;
+            watchOffset=std::max(0,filteredWatch()-MaxRows);
         }
         editing.reset();
         useNativeChildren(hwnd,false);

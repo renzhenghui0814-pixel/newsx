@@ -7,6 +7,7 @@
 #include <ctime>
 
 #include <vector>
+#include <sstream>
 
 namespace market {
 namespace {
@@ -22,7 +23,8 @@ void append(Items& items,const std::wstring& code,const std::wstring& name) {
 }
 bool persist(const std::wstring& directory,Items& items,int day) {
     if (items.empty() || items.size()>CatalogMax || directory.empty()) return false;
-    std::sort(items.begin(),items.end(),lessSymbol);
+    if (!std::is_sorted(items.begin(),items.end(),lessSymbol))
+        std::sort(items.begin(),items.end(),lessSymbol);
     CatalogHeader header={CatalogMagic,unsigned(items.size()),day};
     std::wstring path=catalogPath(directory);
     wchar_t suffix[40];
@@ -65,9 +67,13 @@ bool importLegacy(const std::wstring& directory) {
     Items items;
     for (unsigned i=0;list && SUCCEEDED(list->GetObjectAt(i,row.ReleaseAndGetAddressOf()));++i) {
         std::wstring code=text(row,L"symbol"),name=text(row,L"name");
-        if (code.size()==8 && !name.empty()) append(items,code,name);
+        if (code.size()==8 && validSymbol(code.c_str()) && !name.empty()) {
+            append(items,code,name);
+            items.back().group=!code.compare(0,5,L"SH000") || !code.compare(0,5,L"SZ399") ||
+                !code.compare(0,5,L"BJ899") ? IndicesList : code[0]==L'B' ? Beijing : Stocks;
+        }
     }
-    return persist(directory,items,day);
+    return persist(directory,items,day==today() ? 0 : day);
 }
 // Quote providers may shorten a page, return a numeric exchange as text,
 // or reset a connection. Commit a page only after the entire page validates.
@@ -90,7 +96,7 @@ bool decodePage(const Object& root,int group,int page,int& total,int& size,Items
             if (raw==L"0" || raw==L"1") exchange=raw[0]-L'0';
         }
         if ((exchange!=0 && exchange!=1) || name.empty() || name==L"-") return false;
-        bool bj=group ? code.substr(0,3)==L"899" : wcschr(L"489",code[0])!=NULL;
+        bool bj=group==Beijing || (group==IndicesList && code.substr(0,3)==L"899");
         append(batch,(exchange==1 ? L"SH" : bj ? L"BJ" : L"SZ")+code,name);
     }
     if (!received || received>PageSize) return false;
@@ -100,10 +106,12 @@ bool decodePage(const Object& root,int group,int page,int& total,int& size,Items
     total=int(n);
     return true;
 }
-bool fetchGroup(CatalogWorker& worker,int group,Items& items) {
+bool eastGroup(CatalogWorker& worker,int group,Items& items) {
     const wchar_t* filters[]={
-        L"m:0+t:6+f:!2,m:0+t:80+f:!2,m:1+t:2+f:!2,m:1+t:23+f:!2,m:0+t:81+s:262144+f:!2,m:0+t:7+f:!2,m:1+t:3+f:!2",
-        L"m:1+t:1,m:0+t:5,i:0.899050"};
+        L"m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
+        L"m:1+t:1,m:0+t:5,i:0.899050",L"b:MK0021,b:MK0022,b:MK0023,b:MK0024,b:MK0827",
+        NULL,NULL,NULL,NULL,L"m:0+t:81+s:262144",L"m:0+t:7,m:1+t:3"};
+    if (!filters[group]) return false;
     const wchar_t* hosts[]={L"push2.eastmoney.com",L"82.push2.eastmoney.com",L"push2delay.eastmoney.com"};
     std::wstring filter;
     for (PCWSTR p=filters[group];*p;++p) {
@@ -114,7 +122,7 @@ bool fetchGroup(CatalogWorker& worker,int group,Items& items) {
             filter+=escaped;
         }
     }
-    const wchar_t* label=group ? L"指数" : L"股票";
+    const wchar_t* label=groupName(group);
     int total=0,pages=1,size=PageSize;
     size_t before=items.size();
     Items batch;
@@ -127,7 +135,7 @@ bool fetchGroup(CatalogWorker& worker,int group,Items& items) {
         swprintf_s(url,L"/api/qt/clist/get?pn=%d&pz=%d&po=0&np=1&fid=f12&fs=%s&fields=f12%%2Cf13%%2Cf14",
                    page,size,filter.c_str());
         bool ok=false;
-        for (int attempt=0;attempt<5;++attempt) {
+        for (int attempt=0;attempt<3;++attempt) {
             if (attempt && WaitForSingleObject(worker.stop,attempt*800)!=WAIT_TIMEOUT) return false;
             int host=(preferred+attempt)%3;
             Object root;
@@ -160,22 +168,238 @@ bool fetchGroup(CatalogWorker& worker,int group,Items& items) {
     }
     return items.size()>before;
 }
+bool sameCode(const Security& a,const Security& b) { return !wcscmp(a.symbol,b.symbol); }
+bool nasdaq(CatalogWorker& worker,Items& out) {
+    Object unused;
+    std::string body;
+    if (!download(L"www.nasdaqtrader.com",L"/dynamic/SymDir/nasdaqtraded.txt",
+                  L"https://www.nasdaqtrader.com/",worker.stop,unused,NULL,&body)) return false;
+    std::istringstream input(body);
+    std::string line;
+    if (!std::getline(input,line) || line.find("Nasdaq Traded|Symbol|Security Name|Listing Exchange|")!=0) return false;
+    while (std::getline(input,line)) {
+        if (!line.compare(0,18,"File Creation Time")) return out.size()>1000;
+        if (line.empty() || line[0]!='Y') continue;
+        std::istringstream row(line);
+        std::string fields[8];
+        for (int i=0;i<8;++i) if (!std::getline(row,fields[i],'|')) return false;
+        if (fields[7]!="N" || fields[2].empty()) continue;
+        std::wstring ticker(fields[1].begin(),fields[1].end());
+        std::replace(ticker.begin(),ticker.end(),L'.',L'-');
+        if (!validTicker(ticker.c_str()) || usIndex((L"US"+ticker).c_str())) continue;
+        std::wstring name(fields[2].size(),L' ');
+        int n=MultiByteToWideChar(CP_UTF8,0,fields[2].data(),int(fields[2].size()),&name[0],int(name.size()));
+        if (!n) continue;
+        name.resize(n);
+        append(out,L"US"+ticker,name);
+        if (out.size()>CatalogMax) return false;
+    }
+    return false;
+}
+bool sinaUtf8(const std::string& body,std::string& json) {
+    if (body.empty()) return false;
+    json=body;
+    if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,body.data(),int(body.size()),NULL,0)) {
+        std::wstring wide(body.size(),L' ');
+        int n=MultiByteToWideChar(936,MB_ERR_INVALID_CHARS,body.data(),int(body.size()),&wide[0],int(wide.size()));
+        if (!n) return false;
+        json.resize(wide.size()*3);
+        n=WideCharToMultiByte(CP_UTF8,0,wide.data(),n,&json[0],int(json.size()),NULL,NULL);
+        if (!n) return false;
+        json.resize(n);
+    }
+    return true;
+}
+// Supplement the Nasdaq directory independently. Only names of existing
+// symbols are accepted; no prices from this endpoint are used.
+void refreshUsNames(CatalogWorker& worker,const Items& items) {
+    UsNames names;
+    loadUsNames(worker.directory,names);
+    int size=500,total=0,received=0,added=0;
+    for (int page=1;page<=120;++page) {
+        if (WaitForSingleObject(worker.stop,page==1 ? 0 : 200)!=WAIT_TIMEOUT) return;
+        wchar_t path[240];
+        swprintf_s(path,L"/usstock/api/jsonp.php/callback/US_CategoryService.getList?page=%d&num=%d&sort=symbol&asc=1&market=&id=",page,size);
+        Object root;
+        std::string raw,json;
+        if (!download(L"stock.finance.sina.com.cn",path,L"https://finance.sina.com.cn/",worker.stop,root,NULL,&raw) ||
+            !sinaUtf8(raw,json)) break;
+        size_t a=json.find('{'),b=json.rfind('}');
+        if (a==std::string::npos || b<=a || !parseJson(json.substr(a,b-a+1),root)) break;
+        Array list=rows(root,L"data");
+        double count=number(root,L"count");
+        if (!list || !(count>0 && count<=CatalogMax)) break;
+        total=int(count);
+        Object row;
+        int n=0;
+        for (;n<size && SUCCEEDED(list->GetObjectAt(n,row.ReleaseAndGetAddressOf()));++n) {
+            std::wstring ticker=text(row,L"symbol"),name=text(row,L"cname");
+            if (!chinese(name.c_str())) name=text(row,L"name");
+            if (ticker.empty() || !chinese(name.c_str())) continue;
+            _wcsupr_s(&ticker[0],ticker.size()+1);
+            std::replace(ticker.begin(),ticker.end(),L'.',L'-');
+            if (!validTicker(ticker.c_str())) continue;
+            Security item={};
+            swprintf_s(item.symbol,L"US%s",ticker.c_str());
+            if (!std::binary_search(items.begin(),items.end(),item,lessSymbol)) continue;
+            wcsncpy_s(item.name,name.c_str(),_TRUNCATE);
+            item.group=UsList;
+            names[item.symbol]=item;
+            ++added;
+        }
+        received+=n;
+        if (!n || received>=total || (page==1 && !added)) break;
+        if (page==1) size=n;
+        worker.report(CatalogBusy,UsList,page,(total+size-1)/size);
+    }
+    if (!added) return;
+    Items records;
+    for (UsNames::const_iterator it=names.begin();it!=names.end();++it)
+        if (std::binary_search(items.begin(),items.end(),it->second,lessSymbol)) records.push_back(it->second);
+    if (!records.empty()) writeAtomic(worker.directory+L"\\us-names-v1.bin",records.data(),DWORD(records.size()*sizeof(Security)));
+}
+bool sinaPage(const std::string& body,Array& list) {
+    std::string json;
+    if (!sinaUtf8(body,json)) return false;
+    Object root;
+    if (!parseJson("{\"list\":"+json+"}",root)) {
+        // Older Sina nodes send JS object literals. Quote bare field names
+        // outside string values without evaluating any server-provided code.
+        std::string fixed;
+        bool quoted=false,key=false;
+        for (size_t i=0;i<json.size();++i) {
+            char c=json[i];
+            if (quoted && c=='\\' && i+1<json.size()) {
+                fixed+=c;
+                fixed+=json[++i];
+                continue;
+            }
+            if (!quoted && key && ((c>='a' && c<='z') || (c>='A' && c<='Z') || c=='_')) {
+                size_t end=json.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",i);
+                if (end!=std::string::npos && json[end]==':') {
+                    fixed+='"';
+                    fixed.append(json,i,end-i);
+                    fixed+='"';
+                    i=end-1;
+                    key=false;
+                    continue;
+                }
+            }
+            if (!quoted && c!=' ' && c!='\t' && c!='\r' && c!='\n') key=c=='{' || c==',';
+            if (c=='"') quoted=!quoted;
+            fixed+=c;
+        }
+        if (!parseJson("{\"list\":"+fixed+"}",root)) return false;
+    }
+    list=rows(root,L"list");
+    return list!=NULL;
+}
+bool sinaGroup(CatalogWorker& worker,int group,bool simple,Items& out) {
+    const wchar_t* nodes[]={L"hs_a",L"hs_s",L"etf_hq_fund",L"lof_hq_fund",L"close_fund",
+                           L"hs_z",NULL,L"bjs_root",L"hs_b"};
+    PCWSTR host=L"vip.stock.finance.sina.com.cn",referer=L"https://vip.stock.finance.sina.com.cn/mkt/";
+    PCWSTR suffix=simple ? L"Simple" : L"";
+    wchar_t path[320];
+    Object unused;
+    std::string body;
+    int total=0;
+    // Some nodes only expose the regular count, even for Simple data.
+    for (int pass=0;pass<=(simple ? 1 : 0) && !total;++pass) {
+        swprintf_s(path,L"/quotes_service/api/json_v2.php/Market_Center.getHQNodeStockCount%s?node=%s",
+                   pass ? L"" : suffix,nodes[group]);
+        if (!download(host,path,referer,worker.stop,unused,NULL,&body)) continue;
+        size_t start=body.find_first_not_of(" \t\r\n\"");
+        if (start!=std::string::npos && body.find_first_not_of("0123456789\" \r\n",start)==std::string::npos)
+            total=atoi(body.c_str()+start);
+    }
+    if (total<=0 || total>int(CatalogMax)) return false;
+    int size=simple ? 1000 : 80;
+    out.clear();
+    for (int page=1,received=0;received<total;++page) {
+        if (WaitForSingleObject(worker.stop,page==1 ? 0 : 120)!=WAIT_TIMEOUT) return false;
+        worker.report(CatalogBusy,group,page,(total+size-1)/size);
+        swprintf_s(path,L"/quotes_service/api/json_v2.php/Market_Center.getHQNodeData%s?node=%s&page=%d&num=%d&sort=symbol&asc=1",
+                   suffix,nodes[group],page,size);
+        Array list;
+        for (int attempt=0;attempt<2;++attempt) {
+            if (attempt && WaitForSingleObject(worker.stop,500)!=WAIT_TIMEOUT) return false;
+            if (download(host,path,referer,worker.stop,unused,NULL,&body) && sinaPage(body,list)) break;
+        }
+        if (!list) return false;
+        Object row;
+        int n=0;
+        for (;n<=size && SUCCEEDED(list->GetObjectAt(n,row.ReleaseAndGetAddressOf()));++n) {
+            std::wstring code=text(row,L"symbol"),name=text(row,L"name");
+            if (code.empty() || name.empty()) return false;
+            _wcsupr_s(&code[0],code.size()+1);
+            if (code.size()==6 && group==Beijing) code=L"BJ"+code;
+            if (code.size()!=8 || !validSymbol(code.c_str()) || american(code.c_str())) continue;
+            if (group==Beijing || (group==IndicesList && !code.compare(2,3,L"899"))) code.replace(0,2,L"BJ");
+            append(out,code,name);
+        }
+        if (page==1 && n<total && n<size && (n==20 || n==40 || n==50 || n==80 || n==100)) size=n;
+        if (n!=std::min(total-received,size)) return false;
+        received+=n;
+    }
+    if (out.size()<size_t(total/2)) return false;
+    std::sort(out.begin(),out.end(),lessSymbol);
+    return !out.empty() && std::adjacent_find(out.begin(),out.end(),sameCode)==out.end();
+}
+bool refreshGroup(CatalogWorker& worker,int group,Items& batch) {
+    if (group==UsList) return nasdaq(worker,batch);
+    if (sinaGroup(worker,group,true,batch) || sinaGroup(worker,group,false,batch)) return true;
+    batch.clear();
+    return WaitForSingleObject(worker.stop,0)==WAIT_TIMEOUT && eastGroup(worker,group,batch);
+}
 bool ensure(CatalogWorker& worker,bool force) {
     int day=today();
     CatalogView existing;
-    if (!existing.open(worker.directory) && importLegacy(worker.directory)) {
-        existing.open(worker.directory);
+    if (!existing.open(worker.directory,false) && importLegacy(worker.directory)) {
+        existing.open(worker.directory,false);
         worker.report(CatalogBusy);
     }
     if (!force && existing.day()==day) return true;
-    size_t expected=existing.count();
-    existing.close();
     Items items;
-    items.reserve(std::max<size_t>(expected,8192));
-    if (!fetchGroup(worker,0,items) || !fetchGroup(worker,1,items)) return false;
-    if (today()!=day) { wcscpy_s(worker.error,L"日期已切换，请重新刷新"); return false; }
-    if (persist(worker.directory,items,day)) return true;
-    swprintf_s(worker.error,L"保存目录失败 · Windows 错误 %lu",GetLastError());
+    for (unsigned i=0;i<existing.count();++i) items.push_back(existing[i]);
+    existing.close();
+    const Group order[]={IndicesList,Beijing,UsList,Stocks,Etfs,Lofs,Bshares,ClosedFunds,Bonds};
+    std::wstring failed;
+    bool changed=false;
+    for (int k=0;k<GroupCount;++k) {
+        Group group=order[k];
+        worker.report(CatalogBusy,group,1);
+        Items batch;
+        bool ok=refreshGroup(worker,group,batch);
+        if (WaitForSingleObject(worker.stop,0)!=WAIT_TIMEOUT) return false;
+        if (today()!=day) { wcscpy_s(worker.error,L"日期已切换，请重新刷新"); return false; }
+        if (!ok || batch.empty()) {
+            if (!failed.empty()) failed+=L"、";
+            failed+=groupName(group);
+            continue;
+        }
+        if (group==IndicesList) append(batch,L"BJ899050",L"北证50");
+        for (size_t j=0;j<batch.size();++j)
+            batch[j].group=group==Stocks && batch[j].symbol[0]==L'B' ? Beijing : group;
+        for (size_t j=0;j<items.size();++j)
+            if (items[j].group!=group) batch.push_back(items[j]);
+        std::stable_sort(batch.begin(),batch.end(),lessSymbol);
+        batch.erase(std::unique(batch.begin(),batch.end(),sameCode),batch.end());
+        items.swap(batch);
+        changed=true;
+        // Publish complete groups immediately, without marking a partial refresh current.
+        if (!persist(worker.directory,items,k==GroupCount-1 && failed.empty() ? day : 0)) {
+            swprintf_s(worker.error,L"保存目录失败 · Windows 错误 %lu",GetLastError());
+            return false;
+        }
+        worker.report(CatalogBusy,group);
+    }
+    if (!items.empty() && WaitForSingleObject(worker.stop,0)==WAIT_TIMEOUT) {
+        worker.report(CatalogBusy,UsList,1);
+        refreshUsNames(worker,items);
+    }
+    if (failed.empty()) return true;
+    if (!changed) wcscpy_s(worker.error,L"目录暂不可用，仍可使用缓存或输入代码");
+    else swprintf_s(worker.error,L"%s未更新，已保留原有数据",failed.c_str());
     return false;
 }
 }

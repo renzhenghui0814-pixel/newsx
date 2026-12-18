@@ -6,7 +6,7 @@
 #include <ctime>
 
 namespace market {
-Editor::Editor() : adding(false),revision(0),choice(-1),offset(0),input(NULL),font(NULL),background(NULL) {
+Editor::Editor() : adding(false),revision(0),choice(-1),offset(0),filter(0),input(NULL),font(NULL),background(NULL) {
     initialize(data);
 }
 Editor::~Editor() {
@@ -45,8 +45,21 @@ void Editor::sync(Client& client) {
     const CatalogStatus& status=client.catalog();
     if (!adding || revision==status.revision) return;
     revision=status.revision;
-    if (status.state==CatalogDone || (!catalog.count() && status.state!=CatalogIdle)) {
-        if (catalog.open(config.directory)) search();
+    if (status.state!=CatalogIdle) {
+        std::wstring selected;
+        if (choice>=0 && choice<int(matches.size())) selected=matches[choice]->symbol;
+        int prior=offset;
+        bool loaded=catalog.open(config.directory);
+        search();
+        if (loaded) {
+            offset=std::min(prior,std::max(0,int(matches.size())-7));
+            if (!selected.empty()) {
+                choice=-1;
+                for (int i=0;i<int(matches.size());++i)
+                    if (selected==matches[i]->symbol) { choice=i; break; }
+                if (choice>=0) offset=std::max(choice-6,std::min(offset,choice));
+            }
+        }
         else if (status.state==CatalogDone) error=L"读取证券缓存失败，请重试";
     }
 }
@@ -66,12 +79,26 @@ void Editor::search() {
     choice=-1;
     offset=0;
     std::wstring query=value();
-    for (unsigned i=0;i<catalog.count();++i) {
-        const Security& row=catalog[i];
-        if (query.empty() || wcsstr(row.symbol,query.c_str()) || wcsstr(row.name,query.c_str()))
-            matches.push_back(i);
-    }
-    if (matches.size()==1 && !query.empty()) choice=0;
+    std::replace(query.begin(),query.end(),L'.',L'-');
+    int exact=-1;
+    const auto consider=[&](const Security& row) {
+        if (filter && venue(row.symbol)!=filter) return;
+        bool us=usStock(row.symbol);
+        if (query.empty()) { matches.push_back(&row); return; }
+        PCWSTR display=us ? catalog.nameOf(row.symbol) : row.name;
+        if (wcsstr(row.symbol,query.c_str()) || wcsstr(display,query.c_str()) ||
+            FindStringOrdinal(FIND_FROMSTART,row.name,-1,query.c_str(),-1,TRUE)>=0) {
+            if ((us && query==row.symbol+2) || (exact<0 && (query==row.symbol || query==display)))
+                exact=int(matches.size());
+            matches.push_back(&row);
+        }
+    };
+    for (unsigned i=0;i<catalog.count();++i) consider(catalog[i]);
+    if ((!filter || filter==4) && !query.empty())
+        for (UsNames::const_iterator it=catalog.translations.begin();it!=catalog.translations.end();++it)
+            if (!*catalog.originalName(it->first.c_str())) consider(it->second);
+    if (exact>0) std::rotate(matches.begin(),matches.begin()+exact,matches.begin()+exact+1);
+    if (exact>=0 || (matches.size()==1 && !query.empty())) choice=0;
 }
 void Editor::move(int delta) {
     if (matches.empty()) return;
@@ -82,10 +109,20 @@ void Editor::move(int delta) {
 bool Editor::save() {
     std::wstring s=value();
     if (adding) {
-        if (choice>=0 && choice<int(matches.size())) s=catalog[matches[choice]].symbol;
+        if (choice>=0 && choice<int(matches.size())) s=matches[choice]->symbol;
+        else {
+            std::replace(s.begin(),s.end(),L'.',L'-');
+            if (filter>=1 && filter<=3 && s.size()==6 && s.find_first_not_of(L"0123456789")==std::wstring::npos)
+                s=(filter==1 ? L"SH" : filter==2 ? L"SZ" : L"BJ")+s;
+            if ((!filter || filter==4) && !validSymbol(s.c_str()) && validTicker(s.c_str())) s=L"US"+s;
+            if (filter && validSymbol(s.c_str()) && venue(s.c_str())!=filter) {
+                error=L"代码与所选市场不符";
+                return false;
+            }
+        }
         int count=data.watchCount;
         if (count>=MaxWatch) { error=L"自选数量已达到上限"; return false; }
-        if (!add(data,s,false)) { error=L"请选择证券或输入 SH、SZ、BJ 开头的完整代码"; return false; }
+        if (!add(data,s,false)) { error=L"请选择证券或输入完整代码，如 SH600519、AAPL"; return false; }
         if (data.watchCount==count) { error=L"该证券已在自选列表中"; return false; }
     } else {
         config.fronts.clear();
@@ -98,11 +135,11 @@ bool Editor::save() {
         for (int i=0;i<data.watchCount;++i) {
             PCWSTR code=data.codes[data.watch[i]];
             PCWSTR name=catalog.nameOf(code);
-            if (*name) config.names[code]=name;
+            if (*name && (!usStock(code) || chinese(name) || !chinese(config.names[code].c_str()))) config.names[code]=name;
         }
     }
     if (saveSettings(config,data)) return true;
-    if (adding) --data.watchCount;
+    if (adding) { --data.watchCount; if (data.watch[data.watchCount]>=Fixed) --data.count; }
     error=L"配置保存失败，请检查写入权限";
     return false;
 }

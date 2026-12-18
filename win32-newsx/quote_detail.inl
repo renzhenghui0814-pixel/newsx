@@ -12,32 +12,35 @@ void quantity(wchar_t (&out)[48],double value) {
 }
 void summary(const market::Quote& q,const market::Depth& d,bool index) {
     icons::button(icons::Back,BackButton,bounds(BackButton),false,ui.ink);
-    if (q.name[0]) {
-        IDWriteTextLayout* layout=NULL;
-        DWRITE_TEXT_METRICS metrics={};
-        float widthName=178;
-        if (SUCCEEDED(writeFactory->CreateTextLayout(q.name,UINT32(wcslen(q.name)),fonts[Heading],512,24,&layout))) {
-            if (SUCCEEDED(layout->GetMetrics(&metrics))) widthName=std::min(widthName,metrics.width+2);
-            layout->Release();
-        }
-        label(q.name,Heading,46,67,widthName,ui.ink);
-        label(detail==market::Gold ? L"Au99.99 元/克" : q.symbol,Label,54+widthName,67,112,ui.muted);
-    } else label(q.symbol,Heading,46,67,180,ui.ink);
+    badges::draw(q,46,54,26);
+    PCWSTR title=q.name[0] ? q.name : market::usStock(q.symbol) ? q.symbol+2 : q.symbol;
+    headlines::textBlock(title,Heading,80,57,260,21,ui.ink);
     if (showDeleteWatch()) icons::button(icons::Trash,DeleteWatch,bounds(DeleteWatch));
     market::Formatted f(q);
     UINT c=quoteColor(f);
     label(f.price,Hero,14,100,142,c);
     canvas->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(153,89,232,113),7,7),color(c,lightMode ? 0.09f : 0.14f));
     label(f.percent,Body,153,101,79,c,center);
-    label(q.time[0] ? q.time : L"-",Small,270,101,107,ui.muted,right);
-    const LPCWSTR keys[]={L"今开",L"昨收",L"最高",L"最低",index ? L"振幅" : L"涨停",
+    if (market::usStock(q.symbol)) {
+        wchar_t stamp[64]=L"美股图表 · 非实时";
+        if (q.day) swprintf_s(stamp,L"%02d/%02d 交易日 · 非实时",q.day/100%100,q.day%100);
+        label(stamp,Small,235,101,142,ui.muted,right);
+    } else label(q.time[0] ? q.time : L"-",Small,270,101,107,ui.muted,right);
+    LPCWSTR keys[]={L"今开",L"昨收",L"最高",L"最低",index ? L"振幅" : L"涨停",
                           index ? L"涨跌额" : L"跌停",L"成交额",L"成交量"};
+    if (market::usStock(q.symbol)) {
+        keys[0]=L"首个分时价";
+        keys[2]=L"分时最高";
+        keys[3]=L"分时最低";
+        keys[6]=L"币种";
+    }
     double values[]={d.open,q.previous,d.high,d.low,d.upper,d.lower,q.turnover,d.volume};
     for (int i=0;i<8;++i) {
         float x=15+92.0f*(i/2), y=128+35.0f*(i%2);
         wchar_t value[48]=L"-";
         UINT colorValue=tone(values[i],q.previous);
-        if (i>=6) {
+        if (i==6 && market::usStock(q.symbol)) wcscpy_s(value,L"USD");
+        else if (i>=6) {
             quantity(value,values[i]);
             colorValue=ui.ink;
         } else if (index && i==4) {
@@ -142,16 +145,33 @@ void fillSeries(const D2D1_POINT_2F* points,int count,float top,float bottom,UIN
     release(sink);
     release(area);
 }
+const float plotLeft=14,plotRight=378,plotWidth=plotRight-plotLeft;
+void axisLabel(LPCWSTR text,float y,UINT ink,bool trailing=false) {
+    IDWriteTextLayout* layout=NULL;
+    fonts[Tiny]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (FAILED(writeFactory->CreateTextLayout(text,UINT32(wcslen(text)),fonts[Tiny],120,24,&layout))) return;
+    DWRITE_TEXT_METRICS metrics={};
+    if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+        float x=trailing ? plotRight-4-metrics.width : plotLeft+4;
+        canvas->FillRoundedRectangle(D2D1::RoundedRect(
+            D2D1::RectF(x-3,y-7,x+metrics.width+3,y+7),3,3),color(ui.panel,0.78f));
+        canvas->DrawTextLayout(D2D1::Point2F(x,y-12),layout,color(ink));
+    }
+    release(layout);
+}
+void timeLabel(LPCWSTR text,int position,float y) {
+    label(text,Tiny,plotLeft+4,y,plotWidth-8,ui.muted,
+          position==0 ? DWRITE_TEXT_ALIGNMENT_LEADING : position==1 ? center : right);
+}
 #include "candles.inl"
-void chart(const market::Quote& q) {
+void chart(const market::Quote& q,const market::Intraday& data) {
     const float top=235, bottom=plotBottom();
     const float end=chartEnd();
-    const float left=67,rightEdge=330,step=(rightEdge-left)/(market::slots(q.symbol)-1);
+    const float left=plotLeft,rightEdge=plotRight,step=plotWidth/(market::slots(q.symbol)-1);
     box(10,194,372,end-194,12,ui.panel);
     box(10,194,372,end-194,12,ui.line,true);
     tabs();
     if (period!=market::Minute) { candles(q); return; }
-    const market::Intraday& data=client.minute(detail);
     bool matches=!wcscmp(data.symbol,q.symbol);
     bool stopped=client.state()==market::Stopped || (!matches && client.state()==market::StartError);
     if (!matches || data.state==market::Loading || data.state==market::Unavailable) {
@@ -177,28 +197,17 @@ void chart(const market::Quote& q) {
     const float middle=(top+bottom)/2,half=(bottom-top)/2;
     for (int j=-2;j<=2;++j) {
         float y=middle-half*j/2;
-        double offset=range*j/2;
-        wchar_t price[48],pct[64];
-        swprintf_s(price,L"%.*f",digits,base+offset);
-        swprintf_s(pct,L"%+.2f%%",100*offset/base);
-        UINT c=j>0 ? ui.up : j<0 ? ui.down : ui.muted;
-        label(price,Tiny,12,y,51,c,right);
-        label(pct,Tiny,334,y,46,c);
         if (j) stroke(left,y,rightEdge,y,ui.line,0.8f);
         else for (float x=left;x<rightEdge;x+=5) stroke(x,y,x+2,y,ui.muted,0.8f);
     }
     float volBase=end-23,volHeight=volBase-bottom-9;
     stroke(left,bottom+5,rightEdge,bottom+5,ui.line,1);
-    if (!market::cross(detail)) stroke(left+step*120.5f,top,left+step*120.5f,volBase,ui.line,0.8f);
-    label(L"成交量",Tiny,16,volBase-volHeight/2,46,ui.muted,right);
+    if (!us && !market::cross(detail)) stroke(left+step*120.5f,top,left+step*120.5f,volBase,ui.line,0.8f);
     int start=market::clockMinute(q.symbol,0,data.day);
     int finish=market::clockMinute(q.symbol,market::slots(q.symbol)-1,data.day);
     wchar_t openLabel[16],closeLabel[16];
     swprintf_s(openLabel,L"%02d:%02d",start/60,start%60);
     swprintf_s(closeLabel,L"%s%02d:%02d",us ? L"次日 " : L"",finish/60,finish%60);
-    label(openLabel,Tiny,left-22,end-12,44,ui.muted,center);
-    label(detail==market::Gold ? L"夜盘 / 日盘" : us ? L"北京时间" : L"11:30 / 13:00",Tiny,151,end-12,94,ui.muted,center);
-    label(closeLabel,Tiny,rightEdge-36,end-12,72,ui.muted,center);
     UINT c=tone(market::valid(q.price) ? q.price : data.prices[last],base);
     if (c==ui.ink) c=ui.accent;
     D2D1_POINT_2F points[market::Minutes];
@@ -221,6 +230,17 @@ void chart(const market::Quote& q) {
     fillSeries(points,count,top,bottom,c);
     for (int i=1;i<count;++i) canvas->DrawLine(points[i-1],points[i],color(c),1.3f);
     canvas->FillEllipse(D2D1::Ellipse(points[count-1],2,2),color(c));
+    for (int j=-2;j<=2;++j) {
+        float y=middle-half*j/2;
+        double offset=range*j/2;
+        wchar_t price[48],pct[64];
+        swprintf_s(price,L"%.*f",digits,base+offset);
+        swprintf_s(pct,L"%+.2f%%",100*offset/base);
+        UINT ink=j>0 ? ui.up : j<0 ? ui.down : ui.muted;
+        axisLabel(price,y,ink);
+        axisLabel(pct,y,ink,true);
+    }
+    axisLabel(L"成交量",bottom+15,ui.muted);
     wchar_t caption[128];
     if (tracking && pointerY>=top-4 && pointerY<=volBase && distance<=6 && nearest>=0) {
         float x=left+step*nearest,y=middle-float((data.prices[nearest]-base)/range)*half;
@@ -238,17 +258,37 @@ void chart(const market::Quote& q) {
             data.prices[nearest],digits,delta,100*delta/base,volume);
         box(18,end-22,356,20,4,ui.active);
         label(caption,Small,18,end-12,356,ui.ink,center);
-    } else if (stopped || data.state==market::Cached || data.saveFailed)
-        label(data.saveFailed ? L"保存失败" : L"缓存",Tiny,185,213,189,ui.muted,right);
+    } else {
+        timeLabel(openLabel,0,end-12);
+        timeLabel(detail==market::Gold ? L"夜盘 / 日盘" : us ? L"北京时间" : L"11:30 / 13:00",1,end-12);
+        timeLabel(closeLabel,2,end-12);
+        if (stopped || data.state==market::Cached || data.saveFailed)
+            label(data.saveFailed ? L"保存失败" : L"缓存",Tiny,185,213,189,ui.muted,right);
+    }
 }
 }
 void drawDetail() {
     market::Depth depth={};
     market::Quote q=client.quote(detail,&depth);
-    bool index=market::isIndex(q.symbol) || market::cross(detail);
+    bool stock=market::usStock(q.symbol);
+    bool index=market::isIndex(q.symbol) || market::cross(detail) || stock;
+    market::Intraday data={};
+    if (stock || detailView::period==market::Minute) data=client.minute(detail);
+    if (stock && (data.state==market::Ready || data.state==market::Cached)) {
+        q.previous=data.previous;
+        q.day=data.day;
+        for (int i=0;i<=market::UsIntervals;++i) {
+            if (!market::valid(data.prices[i])) continue;
+            q.price=data.prices[i];
+            if (!depth.open) depth.open=q.price;
+            if (!depth.high || q.price>depth.high) depth.high=q.price;
+            if (!depth.low || q.price<depth.low) depth.low=q.price;
+            depth.volume+=data.volumes[i];
+        }
+    }
     detailView::summary(q,depth,index);
-    detailView::chart(q);
-    if (market::cross(detail)) return;
+    detailView::chart(q,data);
+    if (market::cross(detail) || stock) return;
     if (index) detailView::breadthBar(client.breadth(detail));
     if (!index) detailView::book(depth,market::precision(q.symbol));
 }

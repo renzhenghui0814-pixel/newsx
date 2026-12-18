@@ -10,9 +10,9 @@ struct Editor {
     bool adding;
     CatalogView catalog;
     unsigned revision;
-    std::vector<unsigned> matches;
+    std::vector<const Security*> matches;
     std::wstring error;
-    int choice,offset;
+    int choice,offset,filter;
     HWND input;
     HFONT font;
     HBRUSH background;

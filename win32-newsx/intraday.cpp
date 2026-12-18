@@ -169,7 +169,7 @@ void ChartWorker::run() {
         ULONGLONG now=GetTickCount64();
         int id=0;
         for (int i=1;i<symbols.count;++i)
-            if (*symbols.codes[i] && next[i]<next[id]) id=i;
+            if (*symbols.codes[i] && (!usStock(symbols.codes[i]) || i==active) && next[i]<next[id]) id=i;
         ULONGLONG wake=next[id];
         if (active>=0 && active<symbols.count && *symbols.codes[active]) {
             if (next[active]<=now) id=active;
@@ -195,13 +195,13 @@ void ChartWorker::run() {
         }
         next[id]=now+60000;
         Intraday old={},fresh={};
-        old.day=cross(id) ? 0 : today();
+        old.day=cross(id) || american(symbols.codes[id]) ? 0 : today();
         wcscpy_s(old.symbol,symbols.codes[id]);
         std::wstring path=chartPath(directory,old.symbol,Minute);
         bool cached=readMinute(path,old);
         bool ok=false;
         std::wstring name;
-        if (cross(id)) {
+        if (cross(id) || american(old.symbol)) {
             wcscpy_s(fresh.symbol,old.symbol);
             if (id==Gold) { Lock lock(mutex); fresh.previous=view->snapshot.rows[id].previous; }
             ok=crossMinutes(id,stop,fresh);
@@ -211,9 +211,10 @@ void ChartWorker::run() {
             }
             ok=ok && fresh.day>0 && fresh.day>=old.day;
             if (ok && american(fresh.symbol)) {
-                UsVolume volume;
-                { Lock lock(mutex); volume=view->usVolume[id-Dow]; }
-                volume.apply(fresh);
+                if (id==Dow || id==Nasdaq) {
+                    Lock lock(mutex);
+                    view->usVolume[id-Dow].apply(fresh);
+                }
                 if (cached && old.day==fresh.day) {
                     for (int i=0;i<slots(fresh.symbol);++i) {
                         if (!fresh.prices[i]) fresh.prices[i]=old.prices[i];

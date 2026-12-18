@@ -16,6 +16,7 @@
 #include "market_client.h"
 #include "market_format.h"
 #include "news.h"
+#include "stock_logo.h"
 #include "site_view.h"
 #include <cmath>
 
@@ -28,7 +29,7 @@ float feedHeight() { return (dockY()-356)/2; }
 float feedRow() { return (feedHeight()-44)/FeedCount; }
 float feedTop(bool hot) { return hot ? 336 : 346+feedHeight(); }
 int detail=-1;
-float chartEnd();
+float chartEnd() { return dockY()-247; }
 float plotBottom() { return chartEnd()-76; }
 std::unique_ptr<market::Editor> editing;
 bool closing=false,inTray=false;
@@ -59,23 +60,31 @@ enum Timer { Slide=1, Fold, Unfold, WebHover };
 float progress=0;
 DWORD frameTime=0;
 market::Client client;
-float chartEnd() {
-    if (market::cross(detail)) return dockY()-12;
-    if (detail>=0 && detail<client.data().count && market::isIndex(client.data().codes[detail]))
-        return dockY()-126;
-    return dockY()-247;
-}
 const int CardCount=market::Fixed;
+const float WatchTop=123;
 int MaxRows=11;
-int watchOffset=0;
-int visibleRows() { return std::min(MaxRows,client.data().watchCount-watchOffset); }
+float watchStep() { return (footerY()-WatchTop-4)/MaxRows; }
+int watchOffset=0,watchVenue=0;
+const LPCWSTR venues[]={L"全部",L"沪",L"深",L"北",L"美股"};
+const int VenueCount=_countof(venues);
+int filteredWatch(int row=-1) {
+    const market::Symbols& s=client.data();
+    int count=0;
+    for (int i=0;i<s.watchCount;++i) {
+        int id=s.watch[i];
+        if (watchVenue && market::venue(s.codes[id])!=watchVenue) continue;
+        if (row==count++) return id;
+    }
+    return row<0 ? count : -1;
+}
+int visibleRows() { return std::max(0,std::min(MaxRows,filteredWatch()-watchOffset)); }
 template<class T> void release(T*& p) { if (p) p->Release(); p = NULL; }
 ID2D1Factory* factory;
 IDWriteFactory* writeFactory;
 ID2D1RenderTarget* canvas;
 ID2D1SolidColorBrush* brush;
 ID2D1StrokeStyle* roundStroke;
-enum Font { Tiny, Small, Label, Body, Heading, Number, Brand, Hero, Count };
+enum Font { Tiny, Small, Label, Body, Heading, Number, Brand, Hero, MarkCN, MarkLatin, Count };
 IDWriteTextFormat* fonts[Count];
 float scale;
 #include "panel_frame.inl"
@@ -84,7 +93,7 @@ Page page=Home;
 float webTop() { return page==Discover ? 49.0f : 89.0f; }
 
 float pointerX=-1,pointerY=-1;
-enum Target { None=-1, ModeButton=0, ThemeButton, CloseButton, TabBase, BackButton=8, DeleteWatch, PeriodBase=80, AddWatch=90, Fronts, CardBase=10, TopicBase=20, StoryBase=40, StockBase=200, MoreFlash=92, FlashSettings, FlashRefresh, ArticleRefresh, MoreHot, WebBack, IntervalBase=150 };
+enum Target { None=-1, ModeButton=0, ThemeButton, CloseButton, TabBase, BackButton=8, DeleteWatch, PeriodBase=80, AddWatch=90, Fronts, CardBase=10, TopicBase=20, StoryBase=40, VenueBase=180, StockBase=200, MoreFlash=92, FlashSettings, FlashRefresh, ArticleRefresh, MoreHot, WebBack, IntervalBase=150 };
 news::Board flashBoard={};
 news::HotBoard hotBoard={};
 unsigned hotRevision=0;
@@ -113,11 +122,13 @@ struct Bounds {
     }
 };
 Bounds bounds(int id) {
-    if (id>=StockBase) return Bounds{10,81+47.0f*(id-StockBase),372,47};
+    if (id>=StockBase) return Bounds{10,WatchTop+watchStep()*(id-StockBase),372,watchStep()};
+    if (id>=VenueBase) return Bounds{15+73.0f*(id-VenueBase),59,70,28};
     if (id>=IntervalBase) return Bounds{18,footerY()-189+30.0f*(id-IntervalBase),150,29};
     if (id==MoreFlash || id==MoreHot) return Bounds{304,feedTop(id==MoreHot)+4,70,32};
     if (id==FlashSettings || id==FlashRefresh) return Bounds{id==FlashSettings ? 12.0f : 50.0f,footerY()+6,34,34};
-    if (id==AddWatch || id==Fronts) return Bounds{id==AddWatch ? 12.0f : 50.0f,footerY()+6,34,34};
+    if (id==AddWatch) return Bounds{14,footerY()+7,90,32};
+    if (id==Fronts) return Bounds{111,footerY()+7,32,32};
     if (id<=CloseButton) return Bounds{278+36.0f*id,9,30,30};
     if (id>=PeriodBase && id<PeriodBase+4) return Bounds{19+43.0f*(id-PeriodBase),201,43,26};
     if (id==WebBack) return Bounds{308,51,36,32};
@@ -173,6 +184,7 @@ int hit(LPARAM pos) {
         }
         break;
     case Watch:
+        for (int i=VenueBase;i<VenueBase+VenueCount;++i) if (bounds(i).contains(x,y)) return i;
         if (tracking && bounds(AddWatch).contains(x,y)) return AddWatch;
         if (tracking && bounds(Fronts).contains(x,y)) return Fronts;
         first=StockBase; count=visibleRows(); break;
@@ -210,17 +222,19 @@ bool init() {
     style.lineJoin=D2D1_LINE_JOIN_ROUND;
     style.startCap=style.endCap=D2D1_CAP_STYLE_ROUND;
     if (FAILED(factory->CreateStrokeStyle(style,NULL,0,&roundStroke))) return false;
-    const float sizes[] = {10.5f,11.5f,12,13,14,17,15,27};
+    const float sizes[] = {10.5f,11.5f,12,13,14,17,15,27,14,15};
     for (int i=0; i<Count; ++i) {
-        if (FAILED(writeFactory->CreateTextFormat(i==Number || i==Brand || i==Hero ? L"Segoe UI" : L"Microsoft YaHei UI",
-            NULL,i>=Heading ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        if (FAILED(writeFactory->CreateTextFormat(i==MarkLatin ? L"Segoe UI Black" : i==Number || i==Brand || i==Hero ? L"Segoe UI" : L"Microsoft YaHei UI",
+            NULL,i>=MarkCN ? DWRITE_FONT_WEIGHT_BLACK : i>=Heading ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,sizes[i],L"zh-CN",&fonts[i]))) return false;
         fonts[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         fonts[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     return true;
 }
+namespace badges { void clear(); }
 void discard() {
+    badges::clear();
     reader::discardImages();
     headlines::clearImages();
     release(brush);
@@ -336,6 +350,7 @@ void marketCard(int index) {
 }
 
 #include "news_view.inl"
+#include "stock_badges.inl"
 void topicRow(int i) {
     const int id=TopicBase+i;
     const Bounds b=bounds(id);
@@ -397,59 +412,94 @@ void feed(float y,bool hot) {
         headlines::textBlock(flashBoard.items[i].title,Body,68,cy-9,302,20,over ? ui.accent : ui.ink);
     }
 }
+void venueTab(const Bounds& b,int i,bool selected,bool over) {
+    if (selected || over) box(b.x,b.y,b.w,b.h,7,selected ? ui.active : ui.highlight);
+    label(venues[i],Label,b.x,b.y+b.h/2,b.w,selected || over ? ui.accent : ui.muted,center);
+}
 void watchList() {
-    const market::Symbols& s=client.data();
-    label(L"序号",Small,12,65,34,ui.muted,center);
-    label(L"名称 / 代码",Small,55,65,112,ui.muted);
-    label(L"最新价 / 涨跌幅",Small,166,65,98,ui.muted,right);
-    label(L"成交额",Small,278,65,94,ui.muted,right);
-    stroke(14,80,378,80,ui.line,1);
-    if (!s.watchCount) label(L"暂无自选",Body,12,300,368,ui.muted,center);
-    for (int i=0;i<visibleRows();++i) {
+    int count=filteredWatch();
+    box(11,55,370,36,11,ui.panel);
+    for (int i=0;i<VenueCount;++i)
+        venueTab(bounds(VenueBase+i),i,i==watchVenue,hover==VenueBase+i);
+    wchar_t title[32];
+    swprintf_s(title,L"证券  %d",count);
+    label(title,Small,18,107,135,ui.muted);
+    if (watchVenue==4) label(L"图表",Small,278,107,94,ui.muted,right);
+    else {
+        label(L"最新价 / 涨跌幅",Small,166,107,98,ui.muted,right);
+        label(L"成交额",Small,278,107,94,ui.muted,right);
+    }
+    stroke(18,121,374,121,ui.line,0.8f);
+    if (!count) label(L"暂无自选",Body,12,300,368,ui.muted,center);
+    const int rows=visibleRows();
+    for (int i=0;i<rows;++i) {
         int row=watchOffset+i;
-        market::Quote q=client.quote(s.watch[row]);
+        market::Quote q=client.quote(filteredWatch(row));
         market::Formatted f(q);
         const Bounds b=bounds(StockBase+i);
         const float cy=b.y+b.h/2;
         const UINT tone=quoteColor(f);
         const bool over=hover==StockBase+i ||
             (removal::stage==removal::Menu && !wcscmp(q.symbol,removal::symbol));
-        if (over) box(b.x,b.y,b.w,b.h,9,ui.highlight);
-        else stroke(54,b.y+b.h-0.5f,376,b.y+b.h-0.5f,ui.line,0.8f);
-        if (over) box(12,cy-10,3,20,1.5f,ui.accent);
-        wchar_t serial[12];
-        swprintf_s(serial,L"%02d",row+1);
-        label(serial,Label,12,cy,34,over ? ui.accent : ui.muted,center);
-        label(*q.name ? q.name : L"-",Heading,55,cy-9,112,over ? ui.accent : ui.ink);
-        label(q.symbol,Small,55,cy+10,70,ui.muted);
-        label(f.price,Number,169,cy-9,95,tone,right);
-        label(f.percent,Label,169,cy+10,95,tone,right);
-        label(f.turnover,Body,278,cy,94,ui.ink,right);
+        if (over) box(b.x,b.y+1,b.w,b.h-2,10,ui.highlight);
+        if (i+1<rows)
+            canvas->DrawLine(D2D1::Point2F(60,b.y+b.h),D2D1::Point2F(372,b.y+b.h),color(ui.line,0.48f),0.8f);
+        badges::draw(q,18,cy-16,32);
+        const bool us=market::usStock(q.symbol);
+        PCWSTR name=*q.name ? q.name : us ? q.symbol+2 : q.symbol;
+        headlines::textBlock(name,Heading,60,cy-19,us ? 228.0f : 116.0f,21,over ? ui.accent : ui.ink);
+        if (wcslen(q.symbol)>=3) {
+            wchar_t venue[3]={q.symbol[0],q.symbol[1],0};
+            box(60,cy+3,21,14,4,over ? ui.active : ui.panel);
+            label(venue,Tiny,60,cy+10,21,over ? ui.accent : ui.muted,center);
+            label(q.symbol+2,Small,86,cy+10,92,ui.muted);
+        }
+        if (us) {
+            if (watchVenue!=4) label(L"非实时",Tiny,140,cy+10,55,ui.muted);
+            label(L"分时 / K 线",Small,288,cy,64,over ? ui.accent : ui.muted,right);
+            icons::draw(icons::Next,365,cy,ui.muted,13);
+            continue;
+        }
+        if (market::valid(q.price)) {
+            bool change=market::valid(q.previous);
+            label(f.price,Number,177,change ? cy-9 : cy,87,tone,right);
+            if (change) label(f.percent,Label,177,cy+10,87,tone,right);
+        } else label(L"—",Label,177,cy,87,ui.muted,right);
+        if (market::valid(q.turnover)) label(f.turnover,Body,270,cy,102,ui.controlInk,right);
+        else if (market::valid(q.price)) label(L"—",Label,270,cy,102,ui.muted,right);
     }
-    if (s.watchCount>MaxRows) {
-        float h=(47.0f*MaxRows)*MaxRows/s.watchCount;
-        box(385,81+(47.0f*MaxRows)*watchOffset/s.watchCount,3,h,1.5f,ui.muted);
+    if (count>MaxRows && tracking) {
+        float track=watchStep()*MaxRows;
+        float h=std::max(24.0f,track*MaxRows/count);
+        box(386,WatchTop+(track-h)*watchOffset/(count-MaxRows),2,h,1,ui.border);
     }
     market::Quote newest=client.latest();
     const market::Quote* latest=&newest;
-    wchar_t timestamp[32]=L"-";
+    wchar_t timestamp[32]=L"";
     if (latest->day && latest->time[0]) swprintf_s(timestamp,L"%02d/%02d  %s",latest->day/100%100,latest->day%100,latest->time);
     stroke(12,footerY(),380,footerY(),ui.line,1);
     if (tracking && !editing) {
-        for (int id=AddWatch;id<=Fronts;++id) {
-            Bounds b=bounds(id);
-            bool over=hover==id;
-            icons::button(id==AddWatch ? icons::Add : icons::Globe,id,b);
-            if (over) {
-                box(b.x,footerY()-27,72,26,6,ui.active);
-                label(id==AddWatch ? L"添加自选" : L"行情站点",Small,b.x,footerY()-14,72,ui.accent,center);
-            }
+        Bounds add=bounds(AddWatch);
+        bool over=hover==AddWatch;
+        box(add.x,add.y,add.w,add.h,9,over ? ui.accent : ui.active);
+        icons::draw(icons::Add,add.x+16,add.y+16,over ? ui.logo : ui.accent,15);
+        label(L"添加自选",Label,add.x+27,add.y+16,58,over ? ui.logo : ui.accent);
+        Bounds fronts=bounds(Fronts);
+        icons::button(icons::Globe,Fronts,fronts);
+        if (hover==Fronts) {
+            box(fronts.x-20,footerY()-27,72,26,6,ui.active);
+            label(L"行情站点",Small,fronts.x-20,footerY()-14,72,ui.accent,center);
         }
+    }
+    if (watchVenue==4) {
+        label(L"仅提供分时与 K 线",Label,110,footerY()+23,267,ui.muted,right);
+        return;
     }
     bool abnormal=client.state()!=market::Subscribed && client.state()!=market::Starting && client.state()!=market::Connecting;
     if (abnormal)
-        label(market::stateText(client.state()),Small,95,footerY()+23,132,ui.orange);
-    label(timestamp,Label,228,footerY()+23,149,ui.muted,right);
+        label(market::stateText(client.state()),Small,151,footerY()+23,90,ui.orange);
+    if (*timestamp) label(timestamp,Small,243,footerY()+23,129,ui.muted,right);
+    else if (!abnormal) label(L"等待行情",Small,243,footerY()+23,129,ui.muted,right);
 }
 void board() {
     if (page==Watch) { watchList(); return; }
@@ -511,6 +561,7 @@ void drawHeader() {
     }
 }
 void draw() {
+    badges::begin();
     canvas->Clear(D2D1::ColorF(compact ? ui.panel : ui.background));
     if (compact) {
         const float cy=compactHeight*0.5f;
@@ -549,6 +600,7 @@ void draw() {
         if (editing) drawEditor();
         if (removal::active()) removal::draw();
     }
+    badges::finish();
     if (!frame::layered && !frame::rim) box(0.5f,0.5f,width-1,float(compact ? compactHeight : height)-1,frame::radius(),ui.border,true);
 }
 
@@ -631,6 +683,7 @@ void tick(HWND hwnd,UINT_PTR timer) {
 bool clickable(int id) {
     if (removal::active()) return id>=removal::MenuDelete && id<=removal::Dismiss;
     if (editing) return id>=CancelEdit;
+    if (id>=VenueBase && id<VenueBase+VenueCount) return true;
     if (id==MoreHot || (id>=TopicBase && id<StoryBase)) return true;
     if (id==WebBack || id==ArticleRefresh || id==MoreFlash || id==FlashRefresh || id==FlashSettings ||
         (id>=IntervalBase && id<IntervalBase+6) || (id>=StoryBase && id<StoryBase+flashBoard.count)) return true;
@@ -690,6 +743,12 @@ void activate(HWND hwnd,int id) {
         if (index<hotBoard.count) openSite(hwnd,siteview::Weibo,hotBoard.items[index].title);
         return;
     }
+    if (id>=VenueBase && id<VenueBase+VenueCount) {
+        watchVenue=id-VenueBase;
+        watchOffset=0;
+        InvalidateRect(hwnd,NULL,FALSE);
+        return;
+    }
     if (id==MoreFlash) { flashScroll=0; id=TabBase+Flash; }
     if (siteview::active() && id==BackButton) siteBack(hwnd);
     else if (siteview::active() && id==WebBack) siteview::back();
@@ -711,6 +770,7 @@ void activate(HWND hwnd,int id) {
         useNativeChildren(hwnd,true);
         editing.reset(new market::Editor());
         editing->adding=id==AddWatch;
+        editing->filter=watchVenue;
         if (!editing->open(hwnd,id==AddWatch,scale,editorTop(),ui.background,client)) {
             editing.reset();
             useNativeChildren(hwnd,false);
@@ -743,7 +803,7 @@ void activate(HWND hwnd,int id) {
     } else if (id==DeleteWatch) removal::show(hwnd,detail,removal::Confirm);
     else if (id==BackButton) selectDetail(-1);
     else if (id>=StockBase && id<StockBase+visibleRows())
-        selectDetail(client.data().watch[watchOffset+id-StockBase]);
+        selectDetail(filteredWatch(watchOffset+id-StockBase));
     else if (id>=CardBase && id<CardBase+CardCount) selectDetail(id-CardBase);
     InvalidateRect(hwnd,NULL,FALSE);
 }
@@ -871,7 +931,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             updateHover(hwnd,hit(MAKELPARAM(pt.x,pt.y)));
             InvalidateRect(hwnd,NULL,FALSE);
         } else if (!compact && detail<0 && page==Watch) {
-            int last=std::max(0,client.data().watchCount-MaxRows);
+            int last=std::max(0,filteredWatch()-MaxRows);
             watchOffset=std::max(0,std::min(last,watchOffset-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*3));
             InvalidateRect(hwnd,NULL,FALSE);
         }
@@ -929,7 +989,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         if (removal::stage==removal::Menu) removal::close(hwnd);
         int id=hit(lp);
         if (!editing && detail<0 && page==Watch && id>=StockBase && id<StockBase+visibleRows())
-            removal::show(hwnd,client.data().watch[watchOffset+id-StockBase],removal::Menu,
+            removal::show(hwnd,filteredWatch(watchOffset+id-StockBase),removal::Menu,
                           GET_X_LPARAM(lp)/scale,GET_Y_LPARAM(lp)/scale);
         return 0;
     }
@@ -1087,7 +1147,7 @@ int run(HINSTANCE instance) {
     float dpiX,dpiY;
     factory->GetDesktopDpi(&dpiX,&dpiY);
     height=std::max(750,std::min(842,int((work.bottom-work.top-24)*96.0f/dpiX)));
-    MaxRows=int((footerY()-81)/47);
+    MaxRows=std::max(1,int((footerY()-WatchTop-4)/47));
     scale=std::min(dpiX/96.0f,(work.bottom-work.top-24)/float(height));
     int w=int(width*scale+0.5f), h=int(height*scale+0.5f);
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,app,WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,
@@ -1123,7 +1183,7 @@ int run(HINSTANCE instance) {
             headlines::sync();
             reader::sync();
             if (editing) editing->sync(client);
-            watchOffset=std::min(watchOffset,std::max(0,client.data().watchCount-MaxRows));
+            watchOffset=std::min(watchOffset,std::max(0,filteredWatch()-MaxRows));
             if (!inTray) InvalidateRect(hwnd,NULL,FALSE);
         }
         while (!closing && PeekMessage(&msg,NULL,0,0,PM_REMOVE)) {

@@ -5,10 +5,12 @@
 
 namespace market {
 Client::Client() : job_(NULL),process_(NULL),mapping_(NULL),mutex_(NULL),
-    changed_(NULL),stop_(NULL),request_(NULL),command_(NULL),historyRequest_(NULL),catalogRequest_(NULL),selected_(NULL),shared_(NULL),hotRequest_(NULL),newsRequest_(NULL),watchRequest_(NULL),commands_(NULL) {
+    changed_(NULL),stop_(NULL),request_(NULL),command_(NULL),historyRequest_(NULL),catalogRequest_(NULL),selected_(NULL),shared_(NULL),hotRequest_(NULL),newsRequest_(NULL),watchRequest_(NULL),logoRequest_(NULL),commands_(NULL) {
     reset();
 }
 void Client::reset() {
+    ZeroMemory(&requestedLogos_,sizeof(requestedLogos_));
+    logoRevision_=0;
     ZeroMemory(&hot_,sizeof(hot_));
     ZeroMemory(&news_,sizeof(news_));
     initialize(symbols_);
@@ -27,11 +29,12 @@ Client::~Client() { stop(); }
 
 void Client::readCatalogNames() {
     CatalogView catalog;
-    if (directory_.empty() || !catalog.open(directory_)) return;
+    if (directory_.empty()) return;
+    catalog.open(directory_);
     for (int i=Fixed;i<symbols_.count;++i) {
         if (!symbols_.codes[i][0]) continue;
         PCWSTR name=catalog.nameOf(symbols_.codes[i]);
-        if (*name) names_[i]=name;
+        if (*name && (!usStock(symbols_.codes[i]) || chinese(name) || !chinese(names_[i].c_str()))) names_[i]=name;
     }
 }
 
@@ -74,9 +77,10 @@ bool Client::start() {
     catalogRequest_=CreateEventW(&sa,FALSE,FALSE,NULL);
     hotRequest_=CreateEventW(&sa,FALSE,FALSE,NULL);
     newsRequest_=CreateEventW(&sa,FALSE,FALSE,NULL);
+    logoRequest_=CreateEventW(&sa,FALSE,FALSE,NULL);
     watchRequest_=CreateEventW(&sa,FALSE,FALSE,NULL);
     command_=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Commands),NULL);
-    if (!hotRequest_ || !newsRequest_ || !watchRequest_ || !mapping_ || !mutex_ || !changed_ || !stop_ || !request_ || !command_ || !historyRequest_ || !catalogRequest_) return false;
+    if (!logoRequest_ || !hotRequest_ || !newsRequest_ || !watchRequest_ || !mapping_ || !mutex_ || !changed_ || !stop_ || !request_ || !command_ || !historyRequest_ || !catalogRequest_) return false;
     commands_=static_cast<Commands*>(MapViewOfFile(command_,FILE_MAP_WRITE,0,0,sizeof(Commands)));
     if (!commands_) return false;
     commands_->newsFirst=-1;
@@ -86,7 +90,7 @@ bool Client::start() {
     if (!shared_) return false;
 
     wchar_t args[2*MAX_PATH];
-    swprintf_s(args,L"\"%s\" %p %p %p %p %p %p %p %p %p %p %p %u",exe.c_str(),mapping_,mutex_,changed_,stop_,request_,command_,historyRequest_,catalogRequest_,watchRequest_,newsRequest_,hotRequest_,Version);
+    swprintf_s(args,L"\"%s\" %p %p %p %p %p %p %p %p %p %p %p %p %u",exe.c_str(),mapping_,mutex_,changed_,stop_,request_,command_,historyRequest_,catalogRequest_,watchRequest_,newsRequest_,hotRequest_,logoRequest_,Version);
     STARTUPINFOW si={};
     si.cb=sizeof(si);
     PROCESS_INFORMATION pi={};
@@ -153,6 +157,12 @@ bool Client::requestCatalog(bool force) {
     return SetEvent(catalogRequest_)!=FALSE;
 }
 
+void Client::requestLogos(const LogoList& list) {
+    if (!process_ || !commands_ || !memcmp(&list,&requestedLogos_,sizeof(list))) return;
+    requestedLogos_=list;
+    { Lock lock(mutex_); commands_->logos=list; }
+    SetEvent(logoRequest_);
+}
 bool Client::refresh() {
     if (!process_) return false;
     bool updated=false,readNames=false;
@@ -171,12 +181,13 @@ bool Client::refresh() {
                     }
                     symbols_=incoming;
                 }
-                if (shared_->catalog.state==CatalogDone && shared_->catalog.revision!=catalog_.revision)
+                if ((shared_->catalog.state==CatalogDone || shared_->catalog.state==CatalogFailed) && shared_->catalog.revision!=catalog_.revision)
                     readNames=true;
                 ready_=true;
                 state_=shared_->snapshot.state;
                 catalog_=shared_->catalog;
                 news_=shared_->news;
+                logoRevision_=shared_->logoRevision;
                 hot_=shared_->hot;
                 int id=history_.id;
                 if (id>=0 && !wcscmp(symbols_.codes[id],shared_->snapshot.codes[id]) && shared_->history[id].revision) history_=shared_->history[id];
@@ -253,6 +264,14 @@ Quote Client::quote(int id,Depth* depth) const {
     }
     if (cross(id) && state_==Stopped) q.fresh=false;
     if (!q.name[0] && !names_[id].empty()) wcsncpy_s(q.name,names_[id].c_str(),_TRUNCATE);
+    if (usStock(q.symbol) && !chinese(q.name)) {
+        // Keep the original directory name intact for English search.
+        const wchar_t* suffixes[]={L" - ",L" Common Stock",L" Ordinary Shares",L" American Depositary",L" Class "};
+        for (int i=0;i<int(_countof(suffixes));++i) {
+            wchar_t* pos=wcsstr(q.name,suffixes[i]);
+            if (pos && pos>q.name) *pos=0;
+        }
+    }
     return q;
 }
 Quote Client::latest() const {
@@ -275,7 +294,7 @@ Intraday Client::minute(int id) const {
     Intraday result={};
     if (id<0 || id>=data().count || directory_.empty()) return result;
     wcscpy_s(result.symbol,data().codes[id]);
-    result.day=cross(id) ? 0 : beijingDay();
+    result.day=cross(id) || american(result.symbol) ? 0 : beijingDay();
     ChartState state=Loading;
     if (ready_) { Lock lock(mutex_); if (!wcscmp(symbols_.codes[id],shared_->snapshot.codes[id])) state=shared_->minutes[id]; }
     if (readMinute(chartPath(directory_,result.symbol,Minute),result)) {
@@ -323,7 +342,7 @@ void Client::stop() {
     if (commands_) UnmapViewOfFile(commands_);
     commands_=NULL;
     selected_=NULL;
-    HANDLE* handles[]={&job_,&process_,&mapping_,&mutex_,&changed_,&stop_,&request_,&command_,&historyRequest_,&catalogRequest_,&watchRequest_,&newsRequest_,&hotRequest_};
+    HANDLE* handles[]={&job_,&process_,&mapping_,&mutex_,&changed_,&stop_,&request_,&command_,&historyRequest_,&catalogRequest_,&watchRequest_,&newsRequest_,&hotRequest_,&logoRequest_};
     for (size_t i=0;i<_countof(handles);++i) {
         if (*handles[i]) CloseHandle(*handles[i]);
         *handles[i]=NULL;
