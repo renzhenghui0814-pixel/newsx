@@ -16,6 +16,7 @@ Bounds area(int id) {
 }
 int hit(float x,float y) {
     if (stage==Menu) return area(MenuDelete).contains(x,y) ? MenuDelete : None;
+    x-=dialogShift;
     for (int id=Cancel;id<=Dismiss;++id)
         if (area(id).contains(x,y)) return id;
     return None;
@@ -55,6 +56,7 @@ void draw() {
     }
     float y=top();
     canvas->FillRectangle(D2D1::RectF(1,1,width-1,float(height-1)),color(0x020812,lightMode ? 0.25f : 0.56f));
+    CenterDialog centered;
     box(25,y,342,190,16,ui.panel);
     box(25,y,342,190,16,ui.border,true);
     label(L"删除自选",Heading,44,y+27,210,ui.ink);
@@ -66,11 +68,10 @@ void draw() {
     headlines::textBlock(name[0] ? name : L"证券代码",Heading,55,y+97,180,21,ui.ink);
     label(symbol,Label,237,y+107,100,ui.muted,right);
     Bounds cancel=area(Cancel),accept=area(Accept);
-    box(cancel.x,cancel.y,cancel.w,cancel.h,8,hover==Cancel ? ui.highlight : ui.background);
-    box(cancel.x,cancel.y,cancel.w,cancel.h,8,ui.line,true);
+    if (hover==Cancel) box(cancel.x,cancel.y,cancel.w,cancel.h,8,ui.highlight);
     label(L"取消",Body,cancel.x,cancel.y+17,cancel.w,hover==Cancel ? ui.accent : ui.ink,center);
-    box(accept.x,accept.y,accept.w,accept.h,8,hover==Accept ? 0xAD2439 : 0xC33446);
-    label(L"确认删除",Body,accept.x,accept.y+17,accept.w,0xFFFFFF,center);
+    if (hover==Accept) box(accept.x,accept.y,accept.w,accept.h,8,ui.redTag);
+    label(L"确认删除",Body,accept.x,accept.y+17,accept.w,ui.red,center);
 }
 void action(HWND hwnd,int id) {
     if (stage==Menu && id==MenuDelete) {

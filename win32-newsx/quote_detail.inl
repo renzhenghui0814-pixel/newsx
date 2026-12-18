@@ -14,7 +14,7 @@ void summary(const market::Quote& q,const market::Depth& d,bool index) {
     icons::button(icons::Back,BackButton,bounds(BackButton),false,ui.ink);
     badges::draw(q,46,54,26);
     PCWSTR title=q.name[0] ? q.name : market::usStock(q.symbol) ? q.symbol+2 : q.symbol;
-    headlines::textBlock(title,Heading,80,57,260,21,ui.ink);
+    headlines::textBlock(title,Heading,80,57,320,21,ui.ink);
     if (showDeleteWatch()) icons::button(icons::Trash,DeleteWatch,bounds(DeleteWatch));
     market::Formatted f(q);
     UINT c=quoteColor(f);
@@ -22,25 +22,32 @@ void summary(const market::Quote& q,const market::Depth& d,bool index) {
     canvas->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(153,89,232,113),7,7),color(c,lightMode ? 0.09f : 0.14f));
     label(f.percent,Body,153,101,79,c,center);
     if (market::usStock(q.symbol)) {
-        wchar_t stamp[64]=L"美股图表 · 非实时";
-        if (q.day) swprintf_s(stamp,L"%02d/%02d 交易日 · 非实时",q.day/100%100,q.day%100);
-        label(stamp,Small,235,101,142,ui.muted,right);
-    } else label(q.time[0] ? q.time : L"-",Small,270,101,107,ui.muted,right);
+        wchar_t stamp[64]=L"美元 · 非实时";
+        if (q.day) swprintf_s(stamp,L"%02d/%02d · 美元 · 非实时",q.day/100%100,q.day%100);
+        label(stamp,Small,246,101,192,ui.muted,right);
+        stroke(312,122,312,185,ui.line,1);
+        label(L"夜盘",Tiny,326,128,108,ui.muted);
+        wchar_t last[48]=L"—",delta[64]=L"—";
+        UINT night=ui.muted;
+        if (market::valid(d.overnight) && market::valid(q.price) && d.overnightTime>_time64(NULL)-3600) {
+            double change=d.overnight-q.price;
+            swprintf_s(last,L"%.2f",d.overnight);
+            swprintf_s(delta,L"%+.2f  %+.2f%%",change,100*change/q.price);
+            night=tone(d.overnight,q.price);
+        }
+        label(last,Number,326,149,114,night);
+        label(delta,Small,326,173,116,night);
+    } else label(q.time[0] ? q.time : L"-",Small,331,101,107,ui.muted,right);
     LPCWSTR keys[]={L"今开",L"昨收",L"最高",L"最低",index ? L"振幅" : L"涨停",
                           index ? L"涨跌额" : L"跌停",L"成交额",L"成交量"};
-    if (market::usStock(q.symbol)) {
-        keys[0]=L"首个分时价";
-        keys[2]=L"分时最高";
-        keys[3]=L"分时最低";
-        keys[6]=L"币种";
-    }
+    bool stock=market::usStock(q.symbol);
     double values[]={d.open,q.previous,d.high,d.low,d.upper,d.lower,q.turnover,d.volume};
     for (int i=0;i<8;++i) {
-        float x=15+92.0f*(i/2), y=128+35.0f*(i%2);
+        if (stock && (i==4 || i==5)) continue;
+        float x=15+(stock ? 98.0f*std::min(i/2,2) : 106.5f*(i/2)), y=128+35.0f*(i%2);
         wchar_t value[48]=L"-";
         UINT colorValue=tone(values[i],q.previous);
-        if (i==6 && market::usStock(q.symbol)) wcscpy_s(value,L"USD");
-        else if (i>=6) {
+        if (i>=6) {
             quantity(value,values[i]);
             colorValue=ui.ink;
         } else if (index && i==4) {
@@ -51,14 +58,14 @@ void summary(const market::Quote& q,const market::Depth& d,bool index) {
             if (q.price && q.previous) swprintf_s(value,L"%+.2f",q.price-q.previous);
             colorValue=c;
         } else if (market::valid(values[i])) swprintf_s(value,L"%.*f",market::precision(q.symbol),values[i]);
-        label(keys[i],Tiny,x,y,74,ui.muted);
-        label(value,Label,x,y+15,75,colorValue);
+        label(keys[i],Tiny,x,y,91,ui.muted);
+        label(value,Label,x,y+15,91,colorValue);
     }
 }
 void book(const market::Depth& d,int digits) {
     label(L"五档量价",Label,15,chartEnd()+18,92,ui.ink);
-    label(L"价格",Tiny,131,chartEnd()+18,90,ui.muted,right);
-    label(L"委托量",Tiny,273,chartEnd()+18,100,ui.muted,right);
+    label(L"价格",Tiny,162,chartEnd()+18,90,ui.muted,right);
+    label(L"委托量",Tiny,335,chartEnd()+18,100,ui.muted,right);
     double maxSize=1;
     for (int i=0;i<5;++i) {
         if (market::valid(d.asks[i].size)) maxSize=std::max(maxSize,d.asks[i].size);
@@ -68,12 +75,12 @@ void book(const market::Depth& d,int digits) {
         bool sell=i<5;
         int level=sell ? 4-i : i-5;
         const market::Level& row=sell ? d.asks[level] : d.bids[level];
-        float y=chartEnd()+38+21.0f*i+(sell ? 0 : 3);
+        float y=chartEnd()+36+19.5f*i+(sell ? 0 : 3);
         UINT c=sell ? ui.down : ui.up;
-        bool over=tracking && pointerX>=12 && pointerX<380 && fabs(pointerY-y)<10;
-        box(12,y-9.5f,368,19,4,over ? ui.highlight : ui.panel);
+        bool over=tracking && pointerX>=12 && pointerX<442 && fabs(pointerY-y)<10;
+        box(12,y-9.5f,430,19,4,over ? ui.highlight : ui.panel);
         if (market::valid(row.size) && market::valid(row.price)) {
-            float w=float(368*row.size/maxSize);
+            float w=float(430*row.size/maxSize);
             canvas->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(12,y-9.5f,12+w,y+9.5f),4,4),
                                          color(c,over ? 0.32f : 0.18f));
         }
@@ -84,8 +91,8 @@ void book(const market::Depth& d,int digits) {
             quantity(size,row.size);
         }
         label(name,Small,19,y,45,ui.muted);
-        label(price,Small,100,y,121,c,right);
-        label(size,Small,259,y,114,ui.ink,right);
+        label(price,Small,131,y,121,c,right);
+        label(size,Small,321,y,114,ui.ink,right);
     }
 }
 
@@ -93,8 +100,8 @@ void breadthBar(const market::Breadth& b) {
     const float y=chartEnd()+18;
     int total=b.up+b.flat+b.down;
     bool available=(b.state==market::Ready || b.state==market::Cached) && total>0;
-    box(10,y-6,372,96,12,ui.panel);
-    box(10,y-6,372,96,12,ui.line,true);
+    box(14,y-6,426,96,12,ui.panel);
+    box(14,y-6,426,96,12,ui.line,true);
     label(L"涨跌分布",Heading,23,y+14,130,ui.ink);
     wchar_t status[64];
     if (available)
@@ -102,15 +109,15 @@ void breadthBar(const market::Breadth& b) {
             b.state==market::Cached || client.state()==market::Stopped ? L"  缓存" : L"");
     else wcscpy_s(status,b.state==market::Loading && client.state()!=market::Stopped ?
                   L"正在获取家数…" : L"暂无当日家数");
-    label(status,Small,139,y+14,230,ui.muted,right);
+    label(status,Small,201,y+14,230,ui.muted,right);
     const int counts[]={b.up,b.flat,b.down};
     const UINT colors[]={ui.up,ui.muted,ui.down};
     const LPCWSTR titles[]={L"上涨",L"平盘",L"下跌"};
     float x=23;
-    if (!available) box(x,y+35,346,9,4.5f,ui.line);
+    if (!available) box(x,y+35,408,9,4.5f,ui.line);
     for (int i=0;i<3;++i) {
         if (available && counts[i]) {
-            float w=346.0f*counts[i]/total;
+            float w=408.0f*counts[i]/total;
             float gap=std::min(1.5f,w*0.15f);
             box(x+gap/2,y+35,w-gap,9,std::min(3.0f,(w-gap)/2),colors[i]);
             x+=w;
@@ -118,7 +125,7 @@ void breadthBar(const market::Breadth& b) {
         wchar_t text[40];
         if (available) swprintf_s(text,L"%s %d 家",titles[i],counts[i]);
         else swprintf_s(text,L"%s —",titles[i]);
-        label(text,Body,23+115.33f*i,y+65,115.33f,colors[i],i==0 ? DWRITE_TEXT_ALIGNMENT_LEADING : i==1 ? center : right);
+        label(text,Body,23+136.0f*i,y+65,136.0f,colors[i],i==0 ? DWRITE_TEXT_ALIGNMENT_LEADING : i==1 ? center : right);
     }
 }
 void fillSeries(const D2D1_POINT_2F* points,int count,float top,float bottom,UINT tint) {
@@ -128,7 +135,7 @@ void fillSeries(const D2D1_POINT_2F* points,int count,float top,float bottom,UIN
     ID2D1GradientStopCollection* stops=NULL;
     ID2D1LinearGradientBrush* gradient=NULL;
     const D2D1_GRADIENT_STOP colors[]={
-        {0,D2D1::ColorF(tint,0.22f)},{1,D2D1::ColorF(tint,0.01f)}
+        {0,D2D1::ColorF(tint,0.40f)},{1,D2D1::ColorF(tint,0.08f)}
     };
     if (SUCCEEDED(factory->CreatePathGeometry(&area)) && SUCCEEDED(area->Open(&sink))) {
         sink->BeginFigure(D2D1::Point2F(points[0].x,bottom),D2D1_FIGURE_BEGIN_FILLED);
@@ -145,7 +152,7 @@ void fillSeries(const D2D1_POINT_2F* points,int count,float top,float bottom,UIN
     release(sink);
     release(area);
 }
-const float plotLeft=14,plotRight=378,plotWidth=plotRight-plotLeft;
+const float plotLeft=16,plotRight=438,plotWidth=plotRight-plotLeft;
 void axisLabel(LPCWSTR text,float y,UINT ink,bool trailing=false) {
     IDWriteTextLayout* layout=NULL;
     fonts[Tiny]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -154,7 +161,7 @@ void axisLabel(LPCWSTR text,float y,UINT ink,bool trailing=false) {
     if (SUCCEEDED(layout->GetMetrics(&metrics))) {
         float x=trailing ? plotRight-4-metrics.width : plotLeft+4;
         canvas->FillRoundedRectangle(D2D1::RoundedRect(
-            D2D1::RectF(x-3,y-7,x+metrics.width+3,y+7),3,3),color(ui.panel,0.78f));
+            D2D1::RectF(x-3,y-7,x+metrics.width+3,y+7),3,3),color(ui.background,0.82f));
         canvas->DrawTextLayout(D2D1::Point2F(x,y-12),layout,color(ink));
     }
     release(layout);
@@ -165,29 +172,32 @@ void timeLabel(LPCWSTR text,int position,float y) {
 }
 #include "candles.inl"
 void chart(const market::Quote& q,const market::Intraday& data) {
-    const float top=235, bottom=plotBottom();
+    const float top=chartTop()+61, bottom=plotBottom();
     const float end=chartEnd();
     const float left=plotLeft,rightEdge=plotRight,step=plotWidth/(market::slots(q.symbol)-1);
-    box(10,194,372,end-194,12,ui.panel);
-    box(10,194,372,end-194,12,ui.line,true);
+    box(14,chartTop(),426,end-chartTop(),12,ui.panel);
+    box(14,chartTop()+40,426,end-chartTop()-40,12,ui.background);
+    box(14,chartTop()+40,426,12,0,ui.background);
+    box(14,chartTop(),426,end-chartTop(),12,ui.line,true);
     tabs();
     if (period!=market::Minute) { candles(q); return; }
     bool matches=!wcscmp(data.symbol,q.symbol);
     bool stopped=client.state()==market::Stopped || (!matches && client.state()==market::StartError);
     if (!matches || data.state==market::Loading || data.state==market::Unavailable) {
         label(stopped ? L"行情服务已退出" : matches && data.state==market::Unavailable ?
-            L"暂无当日分时" : L"正在加载分时…",Label,15,(top+end)/2,362,ui.muted,center);
+            L"暂无当日分时" : L"正在加载分时…",Label,15,(top+end)/2,424,ui.muted,center);
         return;
     }
     int last=-1;
-    double base=intradayClose(q,data);
+    double base=market::usStock(q.symbol) && market::valid(data.previous) ? data.previous : intradayClose(q,data);
     bool us=market::american(q.symbol);
+    bool intervals=market::usIndex(q.symbol);
     double maxVolume=1;
     for (int i=0;i<market::Minutes;++i) {
         if (!market::valid(data.prices[i])) continue;
         if (!market::valid(base)) base=data.prices[i];
         last=i;
-        if (!us || i<market::UsIntervals) maxVolume=std::max(maxVolume,data.volumes[i]);
+        if (!intervals || i<market::UsIntervals) maxVolume=std::max(maxVolume,data.volumes[i]);
     }
     if (last<0 || base<0.000001) return;
     int digits=market::precision(q.symbol);
@@ -197,8 +207,8 @@ void chart(const market::Quote& q,const market::Intraday& data) {
     const float middle=(top+bottom)/2,half=(bottom-top)/2;
     for (int j=-2;j<=2;++j) {
         float y=middle-half*j/2;
-        if (j) stroke(left,y,rightEdge,y,ui.line,0.8f);
-        else for (float x=left;x<rightEdge;x+=5) stroke(x,y,x+2,y,ui.muted,0.8f);
+        for (float x=left;x<rightEdge;x+=5)
+            stroke(x,y,std::min(x+3,rightEdge),y,j ? ui.line : ui.muted,0.9f);
     }
     float volBase=end-23,volHeight=volBase-bottom-9;
     stroke(left,bottom+5,rightEdge,bottom+5,ui.line,1);
@@ -219,10 +229,15 @@ void chart(const market::Quote& q,const market::Intraday& data) {
         if (!price) continue;
         float x=left+step*i,y=middle-float((price-base)/range)*half;
         points[count++]=D2D1::Point2F(x,y);
-        if (data.volumes[i]>0 && (!us || i<market::UsIntervals)) {
-            float vx=us ? x+step*0.5f : x;
-            stroke(vx,volBase,vx,volBase-std::max(1.0f,volHeight*float(data.volumes[i]/maxVolume)),
-                   tone(price,prior<0 ? base : data.prices[prior]),0.8f);
+        if (data.volumes[i]>0 && (!intervals || i<market::UsIntervals)) {
+            float vx=intervals ? x+step*0.5f : x;
+            float ratio=float(data.volumes[i]/maxVolume);
+            float h=std::max(1.0f,volHeight*ratio);
+            float a=roundf((vx-step/2)*scale),z=roundf((vx+step/2)*scale);
+            if (z-a>=3) --z;
+            float l=std::max(left-1,a/scale),r=std::min(rightEdge+1,std::max(a+1,z)/scale);
+            if (r>l) canvas->FillRectangle(D2D1::RectF(l,volBase-h,r,volBase),
+                color(tone(price,prior<0 ? base : data.prices[prior])));
         }
         if (fabsf(x-pointerX)<distance) { nearest=i; distance=fabsf(x-pointerX); }
         prior=i;
@@ -237,10 +252,9 @@ void chart(const market::Quote& q,const market::Intraday& data) {
         swprintf_s(price,L"%.*f",digits,base+offset);
         swprintf_s(pct,L"%+.2f%%",100*offset/base);
         UINT ink=j>0 ? ui.up : j<0 ? ui.down : ui.muted;
-        axisLabel(price,y,ink);
-        axisLabel(pct,y,ink,true);
+        axisLabel(price,y,ui.muted,true);
+        axisLabel(pct,y,ink);
     }
-    axisLabel(L"成交量",bottom+15,ui.muted);
     wchar_t caption[128];
     if (tracking && pointerY>=top-4 && pointerY<=volBase && distance<=6 && nearest>=0) {
         float x=left+step*nearest,y=middle-float((data.prices[nearest]-base)/range)*half;
@@ -249,21 +263,21 @@ void chart(const market::Quote& q,const market::Intraday& data) {
         canvas->FillEllipse(D2D1::Ellipse(D2D1::Point2F(x,y),3,3),color(c));
         int mins=market::clockMinute(q.symbol,nearest,data.day);
         wchar_t volume[48];
-        // The closing price is the right boundary of the final interval.
-        int bar=us ? std::min(nearest,market::UsIntervals-1) : nearest;
+        // Only indices use the closing price as a boundary without a separate bar.
+        int bar=intervals ? std::min(nearest,market::UsIntervals-1) : nearest;
         quantity(volume,data.volumes[bar]);
         const double delta=data.prices[nearest]-base;
         swprintf_s(caption,L"%s%02d:%02d  %.*f  %+.*f  %+.2f%%  量 %s",
             us && mins<start ? L"次日 " : L"",mins/60,mins%60,digits,
             data.prices[nearest],digits,delta,100*delta/base,volume);
-        box(18,end-22,356,20,4,ui.active);
-        label(caption,Small,18,end-12,356,ui.ink,center);
+        box(18,end-22,418,20,4,ui.active);
+        label(caption,Small,18,end-12,418,ui.ink,center);
     } else {
         timeLabel(openLabel,0,end-12);
         timeLabel(detail==market::Gold ? L"夜盘 / 日盘" : us ? L"北京时间" : L"11:30 / 13:00",1,end-12);
         timeLabel(closeLabel,2,end-12);
         if (stopped || data.state==market::Cached || data.saveFailed)
-            label(data.saveFailed ? L"保存失败" : L"缓存",Tiny,185,213,189,ui.muted,right);
+            label(data.saveFailed ? L"保存失败" : L"缓存",Tiny,348,chartTop()+20,81,ui.muted,right);
     }
 }
 }
@@ -274,20 +288,18 @@ void drawDetail() {
     bool index=market::isIndex(q.symbol) || market::cross(detail) || stock;
     market::Intraday data={};
     if (stock || detailView::period==market::Minute) data=client.minute(detail);
-    if (stock && (data.state==market::Ready || data.state==market::Cached)) {
+    if (stock && !market::valid(q.price) && (data.state==market::Ready || data.state==market::Cached)) {
         q.previous=data.previous;
         q.day=data.day;
-        for (int i=0;i<=market::UsIntervals;++i) {
+        for (int i=market::UsIntervals;i>=0;--i) {
             if (!market::valid(data.prices[i])) continue;
             q.price=data.prices[i];
-            if (!depth.open) depth.open=q.price;
-            if (!depth.high || q.price>depth.high) depth.high=q.price;
-            if (!depth.low || q.price<depth.low) depth.low=q.price;
-            depth.volume+=data.volumes[i];
+            break;
         }
     }
     detailView::summary(q,depth,index);
     detailView::chart(q,data);
+    if (index) dotField(dockY());
     if (market::cross(detail) || stock) return;
     if (index) detailView::breadthBar(client.breadth(detail));
     if (!index) detailView::book(depth,market::precision(q.symbol));

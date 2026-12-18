@@ -1,5 +1,5 @@
 ﻿namespace reader {
-const float Left=19, TextWidth=354, Top=89;
+const float Left=19, TextWidth=416, Top=89;
 news::Article article={};
 unsigned request=0,seen=0;
 bool pending=false,failed=false,hasText=false,finished=false;
@@ -156,9 +156,9 @@ void draw() {
     icons::button(icons::Back,BackButton,bounds(BackButton),false,ui.ink);
     label(L"财联社快讯",Heading,46,67,190,ui.ink);
     icons::button(icons::Refresh,ArticleRefresh,bounds(ArticleRefresh),pending);
-    stroke(14,86,378,86,ui.line,1);
+    stroke(14,86,440,86,ui.line,1);
     float bottom=dockY()-2,y=Top+10-offset;
-    canvas->PushAxisAlignedClip(D2D1::RectF(0,Top,392,bottom),D2D1_ANTIALIAS_MODE_ALIASED);
+    canvas->PushAxisAlignedClip(D2D1::RectF(0,Top,float(width),bottom),D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i=0;i<blocks.size();++i) {
         Block& b=blocks[i];
         if (!b.height) continue;
@@ -171,9 +171,6 @@ void draw() {
     if (!failed && !pending && !hasText && !seen)
         label(finished ? L"配图加载失败，请刷新重试。" : L"正在加载配图…",Body,Left,y+12,TextWidth,ui.muted);
     canvas->PopAxisAlignedClip();
-    if (extent()>0) {
-        float track=bottom-Top-8,h=std::max(24.0f,track*track/total);
-        box(385,Top+4+(track-h)*offset/extent(),3,h,1.5f,ui.muted);
-    }
+
 }
 }

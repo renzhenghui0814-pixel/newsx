@@ -20,6 +20,7 @@ struct ChartWorker {
         local=view->snapshot;
     }
     void runQuotes();
+    void runUsStocks();
     void run();
     void runHistory();
 };

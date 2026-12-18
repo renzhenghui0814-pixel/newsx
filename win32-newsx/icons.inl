@@ -146,17 +146,11 @@ void button(Kind kind,int id,const Bounds& b,bool selected=false,UINT normal=0) 
     bool over=hover==id;
     bool down=over && pressed==id;
     bool destructive=kind==Trash || kind==Close;
-    bool primary=id==AddWatch;
-    UINT fill=primary ? ui.accent : selected ? ui.active : ui.control;
-    UINT ink=primary ? ui.logo : selected ? ui.accent : normal ? normal : ui.controlInk;
+    UINT ink=selected ? ui.accent : normal ? normal : ui.controlInk;
     if (over) {
-        fill=destructive ? 0xC5364F : down || primary ? ui.accent : ui.active;
-        ink=destructive ? 0xFFFFFF : down || primary ? ui.logo : ui.accent;
+        box(b.x,b.y,b.w,b.h,8,destructive ? ui.redTag : ui.highlight);
+        ink=destructive ? ui.red : ui.accent;
     }
-    const float inset=down ? 1.0f : 0.0f;
-    box(b.x+inset,b.y+inset,b.w-2*inset,b.h-2*inset,9,fill);
-    if (over && !destructive && !down)
-        box(b.x+0.5f,b.y+0.5f,b.w-1,b.h-1,8.5f,ui.accent,true);
     draw(kind,b.x+b.w/2,b.y+b.h/2,ink,down ? 16.0f : 18.0f);
 }
 void shutdown() {

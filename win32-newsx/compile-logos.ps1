@@ -2,10 +2,12 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationCore
 $output = Join-Path $PSScriptRoot 'build'
-$entries = foreach ($file in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'logos') -File) {
+$discovery = Get-Item -LiteralPath (Join-Path $PSScriptRoot '..\native-newsx\resources\xiaohongshu.svg')
+$files = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'logos') -File) + $discovery
+$entries = foreach ($file in $files) {
     if ($file.Extension -notin '.ico','.png','.svg') { continue }
-    $code = $file.BaseName
-    if ($code -cnotmatch '^(SH|SZ|BJ|US)[A-Z0-9]{1,6}$') { throw "Invalid symbol $code" }
+    $code = if ($file -eq $discovery) { 'REDNOTE' } else { $file.BaseName }
+    if ($file -ne $discovery -and $code -cnotmatch '^(SH|SZ|BJ|US)[A-Z0-9]{1,6}$') { throw "Invalid symbol $code" }
     $visual = [Windows.Media.DrawingVisual]::new()
     $dc = $visual.RenderOpen()
     if ($file.Extension -ne '.svg') {
@@ -15,14 +17,14 @@ $entries = foreach ($file in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot
         $h = $icon.PixelHeight * $ratio
         $dc.DrawImage($icon,[Windows.Rect]::new((64-$w)/2,(64-$h)/2,$w,$h))
     } else {
-        # Only the single-path, square SVGs supplied by Unitree and XPeng.
+        # The bundled marks use a square viewBox and a single path.
         [xml]$xml = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8
         $paths = $xml.SelectNodes("//*[local-name()='path']")
         if ($paths.Count -ne 1) { throw "Expected one path for $code" }
         $path = $paths[0]
         $scale = 64 / [double]$xml.svg.viewBox.Split(' ')[2]
         $dc.PushTransform([Windows.Media.ScaleTransform]::new($scale,$scale))
-        $brush = if ($path.fill) { [Windows.Media.Brush]$path.fill } else { [Windows.Media.Brushes]::Black }
+        $brush = if ($file -eq $discovery) { [Windows.Media.Brushes]::White } elseif ($path.fill) { [Windows.Media.Brush]$path.fill } else { [Windows.Media.Brushes]::Black }
         $dc.DrawGeometry($brush,$null,[Windows.Media.Geometry]::Parse($path.d))
         $dc.Pop()
     }

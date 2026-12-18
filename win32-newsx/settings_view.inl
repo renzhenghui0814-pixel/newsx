@@ -14,6 +14,7 @@ Bounds editBounds(int id) {
     return Bounds{44+103.0f*(id-SourceBase),top+188,98,33};
 }
 int editorHit(float x,float y) {
+    x-=dialogShift;
     for (int i=CancelEdit;i<=DismissEdit;++i) if (editBounds(i).contains(x,y)) return i;
     if (editing->adding) {
         for (int i=EditVenue;i<EditVenue+VenueCount;++i) if (editBounds(i).contains(x,y)) return i;
@@ -27,17 +28,16 @@ int editorHit(float x,float y) {
 }
 void editorButton(int id,LPCWSTR title,bool selected=false) {
     Bounds b=editBounds(id);
-    UINT fill=hover==id ? ui.highlight : ui.background;
-    if (selected) fill=hover==id ? ui.active : ui.accent;
-    box(b.x,b.y,b.w,b.h,8,fill);
-    if (!selected && hover!=id) box(b.x,b.y,b.w,b.h,8,ui.border,true);
-    label(title,Label,b.x,b.y+b.h/2,b.w,selected && hover!=id ? ui.logo :
+    if (hover==id) box(b.x,b.y,b.w,b.h,8,ui.highlight);
+    if (selected && id!=SaveEdit) box(b.x+b.w/2-14,b.y+b.h-2,28,2,1,ui.accent);
+    label(title,Label,b.x,b.y+b.h/2,b.w,
           selected || hover==id ? ui.accent : ui.ink,center);
 }
 void drawEditor() {
     market::Editor& e=*editing;
     float top=editorTop(),bottom=top+editorHeight();
     canvas->FillRectangle(D2D1::RectF(1,1,width-1,float(height-1)),color(0x020812,lightMode ? 0.25f : 0.56f));
+    CenterDialog centered;
     box(25,top,342,editorHeight(),16,ui.panel);
     box(25,top,342,editorHeight(),16,ui.border,true);
     label(e.adding ? L"添加自选" : L"行情站点",Heading,44,top+27,215,ui.ink);
@@ -67,14 +67,10 @@ void drawEditor() {
             Bounds b=editBounds(MatchBase+i);
             const market::Security& item=*e.matches[row];
             bool active=e.choice==row;
-            if (active || hover==MatchBase+i) box(b.x,b.y,b.w,b.h,6,active ? ui.active : ui.highlight);
+            if (hover==MatchBase+i) box(b.x,b.y,b.w,b.h,6,ui.highlight);
+            if (active) box(b.x,b.y+8,2,17,1,ui.accent);
             headlines::textBlock(e.catalog.nameOf(item.symbol),Body,53,b.y+8,194,21,active ? ui.accent : ui.ink);
             label(item.symbol,Label,249,b.y+18,84,active ? ui.accent : ui.muted,right);
-        }
-        if (e.matches.size()>7) {
-            float unit=237.0f/float(e.matches.size());
-            float h=std::max(14.0f,unit*7);
-            box(345,top+182+(237-h)*e.offset/float(e.matches.size()-7),3,h,1.5f,ui.muted);
         }
         if (e.matches.empty()) label(L"可直接输入代码，如 SH600519 或 AAPL",Label,44,top+279,304,ui.muted,center);
         if (e.error.empty()) {

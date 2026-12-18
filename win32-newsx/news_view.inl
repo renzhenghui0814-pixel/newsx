@@ -91,8 +91,8 @@ ID2D1Bitmap* cover(int i) {
 void footer(bool busy,bool failed,int minutes,LONGLONG fetched,PCWSTR source);
 void draw() {
     float bottom=footerY();
-    if (!flashBoard.count) label(emptyText(),Body,12,(bottom+50)/2,368,ui.muted,center);
-    canvas->PushAxisAlignedClip(D2D1::RectF(0,50,392,bottom),D2D1_ANTIALIAS_MODE_ALIASED);
+    if (!flashBoard.count) label(emptyText(),Body,12,(bottom+50)/2,430,ui.muted,center);
+    canvas->PushAxisAlignedClip(D2D1::RectF(0,50,float(width),bottom),D2D1_ANTIALIAS_MODE_ALIASED);
     for (int i=0;i<flashBoard.count;++i) {
         Bounds b=bounds(StoryBase+i);
         if (b.y+b.h<=50 || b.y>=bottom) { release(images[i]); tried[i]=0; continue; }
@@ -103,7 +103,7 @@ void draw() {
         float x=b.x+11;
         ID2D1Bitmap* image=cover(i);
         if (image) {
-            canvas->DrawBitmap(image,D2D1::RectF(x,b.y+11,x+82,b.y+87));
+            canvas->DrawBitmap(image,D2D1::RectF(x,b.y+14,x+82,b.y+90));
             x+=92;
         }
         float w=b.x+b.w-11-x;
@@ -114,20 +114,16 @@ void draw() {
         if (item.reads>=100000000) swprintf_s(reads,L"阅读 %.1f亿",item.reads/1e8);
         else if (item.reads>=10000) swprintf_s(reads,L"阅读 %.1f万",item.reads/1e4);
         else if (item.reads>=0) swprintf_s(reads,L"阅读 %I64d",item.reads);
-        label(reads,Small,x,b.y+81,120,ui.muted);
-        label(when,Small,x+w-104,b.y+81,104,ui.muted,right);
+        label(reads,Small,x,b.y+86,120,ui.muted);
+        label(when,Small,x+w-104,b.y+86,104,ui.muted,right);
     }
     canvas->PopAxisAlignedClip();
-    if (limit()) {
-        float h=(bottom-58)*(bottom-58)/(flashBoard.count*FlashStep);
-        box(386,54+(bottom-58-h)*flashScroll/limit(),3,h,1.5f,ui.muted);
-    }
     const market::NewsStatus& state=client.newsStatus();
     footer(state.busy,state.failed,state.minutes,flashBoard.fetched,L"财联社");
 }
 void footer(bool busy,bool failed,int minutes,LONGLONG fetched,PCWSTR source) {
     float bottom=footerY();
-    stroke(12,bottom,380,bottom,ui.line,1);
+    stroke(12,bottom,442,bottom,ui.line,1);
     icons::button(icons::Sliders,FlashSettings,bounds(FlashSettings),choosing,ui.ink);
     icons::button(icons::Refresh,FlashRefresh,bounds(FlashRefresh),busy,ui.ink);
     wchar_t status[100],time[40];
@@ -136,7 +132,7 @@ void footer(bool busy,bool failed,int minutes,LONGLONG fetched,PCWSTR source) {
     PCWSTR note=failed ? (fetched ? L"刷新失败 · 缓存" : L"刷新失败") :
                 busy ? L"正在刷新…" : source;
     swprintf_s(status,L"%s  %s",note,time);
-    label(status,Small,90,bottom+23,284,failed ? ui.orange : ui.muted,right);
+    label(status,Small,90,bottom+23,346,failed ? ui.orange : ui.muted,right);
     if (choosing) {
         box(12,bottom-225,162,222,10,ui.panel);
         box(12,bottom-225,162,222,10,ui.line,true);

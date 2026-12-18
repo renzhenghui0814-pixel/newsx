@@ -234,6 +234,7 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
     ChartWorker charts={channel,mutex,changed,stop,request,selected,config.directory,config.provider};
     stocklogo::Worker logos={channel,commands,mutex,changed,stop,logoRequest,config.directory};
     std::thread logoThread(&stocklogo::Worker::run,&logos);
+    std::thread usThread(&ChartWorker::runUsStocks,&charts);
     std::thread quotesThread(&ChartWorker::runQuotes,&charts);
     std::thread chartThread(&ChartWorker::run,&charts);
     ChartWorker history={channel,mutex,changed,stop,historyRequest,selected+1,config.directory,config.provider};
@@ -256,6 +257,7 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
                 data.latest=0;
                 for (int i=0;i<data.count;++i) {
                     Quote& q=data.rows[i];
+                    if (usStock(q.symbol)) continue; // US trading date spans Beijing midnight.
                     // A new-day tick may already have arrived on another thread.
                     if (q.day!=today) {
                         clearPrices(q);
@@ -290,6 +292,7 @@ int run(Channel* channel,HANDLE mutex,HANDLE changed,HANDLE stop,HANDLE request,
     CloseHandle(wake);
     SetEvent(stop);
     logoThread.join();
+    usThread.join();
     quotesThread.join();
     chartThread.join();
     historyThread.join();

@@ -21,16 +21,17 @@
 #include <cmath>
 
 namespace {
-const int width=392, FeedCount=5;
-int height=842;
+const int width=454, FeedCount=5;
+int height=936;
 float dockY() { return float(height-56); }
 float footerY() { return dockY()-46; }
-float feedHeight() { return (dockY()-356)/2; }
-float feedRow() { return (feedHeight()-44)/FeedCount; }
-float feedTop(bool hot) { return hot ? 336 : 346+feedHeight(); }
+float feedHeight() { return (dockY()-376)/2; }
+float feedRow() { return (feedHeight()-49)/FeedCount; }
+float feedTop(bool hot) { return hot ? 350 : 362+feedHeight(); }
 int detail=-1;
-float chartEnd() { return dockY()-247; }
-float plotBottom() { return chartEnd()-76; }
+float chartTop() { return 194.0f; }
+float chartEnd() { return dockY()-232; }
+float plotBottom() { return chartEnd()-91; }
 std::unique_ptr<market::Editor> editing;
 bool closing=false,inTray=false;
 DWORD WINAPI closeDeadline(void*) {
@@ -45,18 +46,18 @@ struct Palette {
     UINT highlight, active, warm, orange, red, gold, redTag, warmTag, logo, control, controlInk;
 };
 const Palette dark={
-    0x0C111A,0x455266,0xF4F7FC,0xADBBD0,0x8CCBFF,0x293445,0x161E2B,0xFF838E,0x55DBB4,
-    0x202F44,0x263F5D,0x332720,0xFFAC78,0xFF8591,0xF7C978,0x492835,0x493122,0x0C243B,
-    0x232F41,0xE2EBF8
+    0x000000,0x444444,0xF2F2F2,0xBDBDBD,0x8CC8EF,0x373737,0x171717,0xFF9DA5,0x80DCB9,
+    0x252729,0x253640,0x332720,0xFFB987,0xFF737F,0xFFB45E,0x59373F,0x59483F,0x071724,
+    0x232323,0xDEDEDE
 };
 const Palette light={
-    0xF3F6FA,0xAEBFD1,0x15263C,0x536580,0x135FAD,0xDCE4EE,0xFFFFFF,0xBF304A,0x007658,
+    0xEFF3F6,0xAEBFC9,0x213340,0x536672,0x216DA6,0xD8E2E8,0xFFFFFF,0xB54450,0x14765D,
     0xEAF2FC,0xD5E8FF,0xFFF0E5,0xA94409,0xB92945,0x94600C,0xFFE2E9,0xFFE3CE,0xFFFFFF,
     0xE1EAF5,0x233F60
 };
 Palette ui=dark;
 bool lightMode=false, minimal=false, compact=false;
-enum Timer { Slide=1, Fold, Unfold, WebHover };
+enum Timer { Slide=1, Fold, Unfold, WebHover, HintTimer, DockSlide };
 float progress=0;
 DWORD frameTime=0;
 market::Client client;
@@ -93,12 +94,12 @@ Page page=Home;
 float webTop() { return page==Discover ? 49.0f : 89.0f; }
 
 float pointerX=-1,pointerY=-1;
-enum Target { None=-1, ModeButton=0, ThemeButton, CloseButton, TabBase, BackButton=8, DeleteWatch, PeriodBase=80, AddWatch=90, Fronts, CardBase=10, TopicBase=20, StoryBase=40, VenueBase=180, StockBase=200, MoreFlash=92, FlashSettings, FlashRefresh, ArticleRefresh, MoreHot, WebBack, IntervalBase=150 };
+enum Target { ScrollThumb=-2, None=-1, ModeButton=0, ThemeButton, CloseButton, TabBase, BackButton=8, DeleteWatch, PeriodBase=80, AddWatch=90, Fronts, CardBase=10, TopicBase=20, StoryBase=40, VenueBase=180, DelayBase=500, StockBase=200, MoreFlash=92, FlashSettings, FlashRefresh, ArticleRefresh, MoreHot, WebBack, OpenRedNote, IntervalBase=150 };
 news::Board flashBoard={};
 news::HotBoard hotBoard={};
 unsigned hotRevision=0;
 int hotOffset=0;
-int hotRows() { return int((footerY()-60)/46); }
+int hotRows() { return int((footerY()-60)/51); }
 int hotLimit() { return std::max(0,hotBoard.count-hotRows()); }
 int hotVisible() { return std::min(hotRows(),hotBoard.count-hotOffset); }
 void scrollHot(int pos) { hotOffset=std::max(0,std::min(pos,hotLimit())); }
@@ -106,7 +107,7 @@ PCWSTR hotEmpty() {
     if (client.state()==market::Stopped || client.state()==market::StartError) return L"资讯服务未启动";
     return client.hotStatus().failed ? L"微博热搜加载失败，请稍后刷新" : L"正在加载微博热搜…";
 }
-const int FlashStep=106;
+const int FlashStep=112;
 int flashScroll=0;
 bool reading=false;
 namespace reader { void discardImages(); }
@@ -122,35 +123,39 @@ struct Bounds {
     }
 };
 Bounds bounds(int id) {
-    if (id>=StockBase) return Bounds{10,WatchTop+watchStep()*(id-StockBase),372,watchStep()};
-    if (id>=VenueBase) return Bounds{15+73.0f*(id-VenueBase),59,70,28};
+    if (id>=DelayBase) return Bounds{141,WatchTop+watchStep()*(id-DelayBase+0.5f),20,20};
+    if (id>=StockBase) return Bounds{12,WatchTop+watchStep()*(id-StockBase),430,watchStep()};
+    if (id>=VenueBase) return Bounds{15+85.0f*(id-VenueBase),59,82,28};
     if (id>=IntervalBase) return Bounds{18,footerY()-189+30.0f*(id-IntervalBase),150,29};
-    if (id==MoreFlash || id==MoreHot) return Bounds{304,feedTop(id==MoreHot)+4,70,32};
+    if (id==MoreFlash || id==MoreHot) return Bounds{363,feedTop(id==MoreHot)+4,70,32};
     if (id==FlashSettings || id==FlashRefresh) return Bounds{id==FlashSettings ? 12.0f : 50.0f,footerY()+6,34,34};
     if (id==AddWatch) return Bounds{14,footerY()+7,90,32};
     if (id==Fronts) return Bounds{111,footerY()+7,32,32};
-    if (id<=CloseButton) return Bounds{278+36.0f*id,9,30,30};
-    if (id>=PeriodBase && id<PeriodBase+4) return Bounds{19+43.0f*(id-PeriodBase),201,43,26};
-    if (id==WebBack) return Bounds{308,51,36,32};
-    if (id==DeleteWatch || id==ArticleRefresh) return Bounds{346,51,36,32};
+    if (id<=CloseButton) return Bounds{340+36.0f*id,9,30,30};
+    if (id>=PeriodBase && id<PeriodBase+4) return Bounds{23+50.0f*(id-PeriodBase),chartTop()+7,44,26};
+    if (id==OpenRedNote) return Bounds{(width-152)*0.5f,49+(dockY()-49)*0.40f-70,152,140};
+    if (id==WebBack) return Bounds{370,51,36,32};
+    if (id==DeleteWatch || id==ArticleRefresh) return Bounds{408,51,36,32};
     if (id==BackButton) return Bounds{8,51,34,32};
-    if (id<CardBase) return Bounds{6+76.0f*(id-TabBase),dockY(),76,56};
-    if (id<TopicBase) return Bounds{10+190.0f*((id-CardBase)%2),58+92.0f*((id-CardBase)/2),182,84};
+    if (id<CardBase) return Bounds{7+88.0f*(id-TabBase),dockY(),88,56};
+    if (id<TopicBase) return Bounds{15+216.0f*((id-CardBase)%2),56+94.0f*((id-CardBase)/2),208,86};
     if (id<StoryBase) {
-        if (page==Home) return Bounds{16,feedTop(true)+40+feedRow()*(id-TopicBase),360,feedRow()};
-        return Bounds{10,55+(footerY()-60)*(id-TopicBase)/hotRows(),372,(footerY()-60)/hotRows()};
+        if (page==Home) return Bounds{20,feedTop(true)+44+feedRow()*(id-TopicBase),414,feedRow()};
+        return Bounds{12,55+(footerY()-60)*(id-TopicBase)/hotRows(),430,(footerY()-60)/hotRows()};
     }
-    if (page==Home) return Bounds{16,feedTop(false)+40+feedRow()*(id-StoryBase),360,feedRow()};
-    return Bounds{11,56.0f+FlashStep*(id-StoryBase)-flashScroll,370,FlashStep-8};
+    if (page==Home) return Bounds{20,feedTop(false)+44+feedRow()*(id-StoryBase),414,feedRow()};
+    return Bounds{14,56.0f+FlashStep*(id-StoryBase)-flashScroll,426,FlashStep-8};
 }
 namespace removal { bool active(); int hit(float x,float y); }
 bool showDeleteWatch() {
     return tracking && !removal::active() && detail>=0 && client.data().watched(detail);
 }
 int editorHit(float x,float y);
+bool onScrollThumb(float x,float y);
 int hit(LPARAM pos) {
     const float x=GET_X_LPARAM(pos)/scale,y=GET_Y_LPARAM(pos)/scale;
     if (compact) return None;
+    if (onScrollThumb(x,y)) return ScrollThumb;
     if (removal::active()) return removal::hit(x,y);
     if (editing) return editorHit(x,y);
     if (tracking)
@@ -173,6 +178,7 @@ int hit(LPARAM pos) {
     }
     int first=0,count=0;
     switch (page) {
+    case Discover: return bounds(OpenRedNote).contains(x,y) ? OpenRedNote : None;
     case Home:
         if (bounds(MoreHot).contains(x,y)) return MoreHot;
         if (bounds(MoreFlash).contains(x,y)) return MoreFlash;
@@ -187,7 +193,11 @@ int hit(LPARAM pos) {
         for (int i=VenueBase;i<VenueBase+VenueCount;++i) if (bounds(i).contains(x,y)) return i;
         if (tracking && bounds(AddWatch).contains(x,y)) return AddWatch;
         if (tracking && bounds(Fronts).contains(x,y)) return Fronts;
-        first=StockBase; count=visibleRows(); break;
+        first=StockBase; count=visibleRows();
+        for (int i=0;i<count;++i)
+            if (bounds(DelayBase+i).contains(x,y) && market::usStock(client.data().codes[filteredWatch(watchOffset+i)]))
+                return DelayBase+i;
+        break;
     case Hot:
     case Flash:
         if (bounds(FlashSettings).contains(x,y)) return FlashSettings;
@@ -207,9 +217,14 @@ int hit(LPARAM pos) {
     return None;
 }
 bool isTab(int id) { return id>=TabBase && id<TabBase+PageCount; }
+int hintTarget=None;
+float hintX=0,hintY=0;
 void updateHover(HWND hwnd,int id) {
     if (hover==id) return;
     hover=id;
+    hintTarget=None;
+    KillTimer(hwnd,HintTimer);
+    if (id>=0) SetTimer(hwnd,HintTimer,460,NULL);
     InvalidateRect(hwnd,NULL,FALSE);
 }
 
@@ -337,16 +352,18 @@ void marketCard(int index) {
     const Bounds b=bounds(CardBase+index);
     bool over=hover==CardBase+index;
     float x=b.x,y=b.y;
-    box(x,y,b.w,b.h,12,over ? ui.highlight : ui.panel);
+    box(x,y,b.w,b.h,12,ui.panel);
     box(x,y,b.w,b.h,12,over ? ui.accent : ui.line,true);
     market::Quote q=client.quote(index);
     market::Formatted f(q);
     UINT c=quoteColor(f);
-    label(q.name,Body,x+11,y+17,80,ui.ink);
-    label(q.time[0] ? q.time : L"-",Tiny,x+106,y+17,65,ui.muted,right);
-    label(f.price,Number,x+11,y+41,91,c);
-    label(f.change,Tiny,x+11,y+67,market::cross(index) ? 154.0f : 88.0f,c);
-    if (market::valid(q.price)) sparkline(x+97,y+23,client.minute(index),q,c);
+    icons::draw(index==market::Gold ? icons::Bolt : icons::Trend,x+17,y+19,ui.muted,11);
+    label(q.name,Body,x+29,y+19,92,ui.ink);
+    if (*q.time) label(q.time,Tiny,x+132,y+19,65,ui.muted,right);
+    label(f.price,Number,x+11,y+44,105,c);
+    bool ready=market::valid(q.price);
+    label(ready ? f.change : L"等待行情",Tiny,x+11,y+66,112,ready ? c : ui.muted);
+    if (ready) sparkline(x+122,y+25,client.minute(index),q,c);
 }
 
 #include "news_view.inl"
@@ -366,7 +383,7 @@ void topicRow(int i) {
     swprintf_s(rank,L"%02d",t.rank);
     label(rank,t.rank<=3 ? Brand : Label,x,cy,24,tone);
     headlines::textBlock(t.title,Body,x+29,cy-9,b.w-132,20,hover==id ? ui.orange : ui.ink);
-    label(t.heat,Small,end-88,cy,60,ui.muted,right);
+    label(t.heat,Small,end-88,cy,60,tone,right);
     if (*t.tag) {
         bool fresh=*t.tag==L'新';
         box(end-20,cy-9,20,18,5,fresh ? ui.warmTag : ui.redTag);
@@ -374,29 +391,37 @@ void topicRow(int i) {
     }
 }
 void selectDetail(int id);
+const float dialogShift=(width-392)*0.5f;
+struct CenterDialog {
+    D2D1::Matrix3x2F base;
+    CenterDialog() {
+        canvas->GetTransform(&base);
+        canvas->SetTransform(D2D1::Matrix3x2F::Translation(dialogShift,0)*base);
+    }
+    ~CenterDialog() { canvas->SetTransform(base); }
+};
 #include "removal.inl"
 void feed(float y,bool hot) {
-    box(10,y,372,feedHeight(),12,ui.panel);
-    box(10,y,372,feedHeight(),12,ui.line,true);
-    box(23,y+14,3,13,1.5f,hot ? ui.orange : ui.accent);
-    label(hot ? L"微博热搜" : L"财联社快讯",Heading,33,y+20,130,ui.ink);
+    box(15,y,424,feedHeight(),12,ui.panel);
+    box(15,y,424,feedHeight(),12,ui.line,true);
+    label(hot ? L"微博热搜" : L"财联社快讯",Heading,28,y+22,130,ui.ink);
     bool more=hover==(hot ? MoreHot : MoreFlash);
-    if (more) box(312,y+6,63,28,7,ui.highlight);
+    if (more) box(368,y+7,63,28,7,ui.highlight);
     UINT moreInk=more ? ui.accent : ui.controlInk;
-    label(L"更多",Small,305,y+20,50,moreInk,right);
-    icons::draw(icons::Next,365,y+20,moreInk,13);
-    stroke(23,y+39,369,y+39,ui.line,1);
+    label(L"更多",Small,361,y+22,50,moreInk,right);
+    icons::draw(icons::Next,421,y+22,moreInk,13);
+    stroke(27,y+43,427,y+43,ui.line,1);
     for (int i=0;i<FeedCount;++i) {
         if (hot) {
             if (i>=hotBoard.count) {
-                if (!i) label(hotEmpty(),Label,24,y+20+feedHeight()/2,344,ui.muted,center);
+                if (!i) label(hotEmpty(),Label,24,y+20+feedHeight()/2,406,ui.muted,center);
                 break;
             }
             topicRow(i);
             continue;
         }
         if (i>=flashBoard.count) {
-            if (!i) label(headlines::emptyText(),Label,24,y+20+feedHeight()/2,344,ui.muted,center);
+            if (!i) label(headlines::emptyText(),Label,24,y+20+feedHeight()/2,406,ui.muted,center);
             break;
         }
         const Bounds b=bounds(StoryBase+i);
@@ -408,29 +433,26 @@ void feed(float y,bool hot) {
         }
         wchar_t clock[40];
         headlines::stamp(clock,flashBoard.items[i].published,false);
-        label(clock,Small,23,cy,40,i && !over ? ui.muted : ui.accent);
-        headlines::textBlock(flashBoard.items[i].title,Body,68,cy-9,302,20,over ? ui.accent : ui.ink);
+        label(clock,Small,27,cy,40,i && !over ? ui.muted : ui.accent);
+        headlines::textBlock(flashBoard.items[i].title,Body,74,cy-9,353,20,over ? ui.accent : ui.ink);
     }
 }
 void venueTab(const Bounds& b,int i,bool selected,bool over) {
-    if (selected || over) box(b.x,b.y,b.w,b.h,7,selected ? ui.active : ui.highlight);
+    if (over) box(b.x,b.y,b.w,b.h,7,ui.highlight);
+    if (selected) box(b.x+b.w/2-12,b.y+b.h-2,24,2,1,ui.accent);
     label(venues[i],Label,b.x,b.y+b.h/2,b.w,selected || over ? ui.accent : ui.muted,center);
 }
 void watchList() {
     int count=filteredWatch();
-    box(11,55,370,36,11,ui.panel);
     for (int i=0;i<VenueCount;++i)
         venueTab(bounds(VenueBase+i),i,i==watchVenue,hover==VenueBase+i);
     wchar_t title[32];
     swprintf_s(title,L"证券  %d",count);
     label(title,Small,18,107,135,ui.muted);
-    if (watchVenue==4) label(L"图表",Small,278,107,94,ui.muted,right);
-    else {
-        label(L"最新价 / 涨跌幅",Small,166,107,98,ui.muted,right);
-        label(L"成交额",Small,278,107,94,ui.muted,right);
-    }
-    stroke(18,121,374,121,ui.line,0.8f);
-    if (!count) label(L"暂无自选",Body,12,300,368,ui.muted,center);
+    label(L"最新价 / 涨跌幅",Small,203,107,98,ui.muted,right);
+    label(L"成交额",Small,338,107,94,ui.muted,right);
+    stroke(18,121,436,121,ui.line,0.8f);
+    if (!count) label(L"暂无自选",Body,12,300,430,ui.muted,center);
     const int rows=visibleRows();
     for (int i=0;i<rows;++i) {
         int row=watchOffset+i;
@@ -439,15 +461,15 @@ void watchList() {
         const Bounds b=bounds(StockBase+i);
         const float cy=b.y+b.h/2;
         const UINT tone=quoteColor(f);
-        const bool over=hover==StockBase+i ||
+        const bool over=hover==StockBase+i || hover==DelayBase+i ||
             (removal::stage==removal::Menu && !wcscmp(q.symbol,removal::symbol));
         if (over) box(b.x,b.y+1,b.w,b.h-2,10,ui.highlight);
         if (i+1<rows)
-            canvas->DrawLine(D2D1::Point2F(60,b.y+b.h),D2D1::Point2F(372,b.y+b.h),color(ui.line,0.48f),0.8f);
+            canvas->DrawLine(D2D1::Point2F(60,b.y+b.h),D2D1::Point2F(432,b.y+b.h),color(ui.line,0.48f),0.8f);
         badges::draw(q,18,cy-16,32);
         const bool us=market::usStock(q.symbol);
         PCWSTR name=*q.name ? q.name : us ? q.symbol+2 : q.symbol;
-        headlines::textBlock(name,Heading,60,cy-19,us ? 228.0f : 116.0f,21,over ? ui.accent : ui.ink);
+        headlines::textBlock(name,Heading,60,cy-19,144.0f,21,over ? ui.accent : ui.ink);
         if (wcslen(q.symbol)>=3) {
             wchar_t venue[3]={q.symbol[0],q.symbol[1],0};
             box(60,cy+3,21,14,4,over ? ui.active : ui.panel);
@@ -455,95 +477,127 @@ void watchList() {
             label(q.symbol+2,Small,86,cy+10,92,ui.muted);
         }
         if (us) {
-            if (watchVenue!=4) label(L"非实时",Tiny,140,cy+10,55,ui.muted);
-            label(L"分时 / K 线",Small,288,cy,64,over ? ui.accent : ui.muted,right);
-            icons::draw(icons::Next,365,cy,ui.muted,13);
-            continue;
+            const Bounds icon=bounds(DelayBase+i);
+            float x=icon.x+10,y=icon.y+10;
+            UINT ink=hover==DelayBase+i ? ui.accent : ui.muted;
+            canvas->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,y),5.6f,5.6f),color(ink),1.2f);
+            stroke(x,y-3.5f,x,y,ink,1.2f);
+            stroke(x,y,x+2.7f,y+1.6f,ink,1.2f);
         }
         if (market::valid(q.price)) {
             bool change=market::valid(q.previous);
-            label(f.price,Number,177,change ? cy-9 : cy,87,tone,right);
-            if (change) label(f.percent,Label,177,cy+10,87,tone,right);
-        } else label(L"—",Label,177,cy,87,ui.muted,right);
-        if (market::valid(q.turnover)) label(f.turnover,Body,270,cy,102,ui.controlInk,right);
-        else if (market::valid(q.price)) label(L"—",Label,270,cy,102,ui.muted,right);
-    }
-    if (count>MaxRows && tracking) {
-        float track=watchStep()*MaxRows;
-        float h=std::max(24.0f,track*MaxRows/count);
-        box(386,WatchTop+(track-h)*watchOffset/(count-MaxRows),2,h,1,ui.border);
+            label(f.price,Number,207,change ? cy-9 : cy,94,tone,right);
+            if (change) label(f.percent,Label,207,cy+10,94,tone,right);
+        } else label(L"—",Label,207,cy,94,ui.muted,right);
+        if (market::valid(q.turnover)) label(f.turnover,Body,312,cy,120,ui.controlInk,right);
+        else if (market::valid(q.price)) label(L"—",Label,312,cy,120,ui.muted,right);
     }
     market::Quote newest=client.latest();
     const market::Quote* latest=&newest;
     wchar_t timestamp[32]=L"";
     if (latest->day && latest->time[0]) swprintf_s(timestamp,L"%02d/%02d  %s",latest->day/100%100,latest->day%100,latest->time);
-    stroke(12,footerY(),380,footerY(),ui.line,1);
+    stroke(12,footerY(),442,footerY(),ui.line,1);
     if (tracking && !editing) {
         Bounds add=bounds(AddWatch);
         bool over=hover==AddWatch;
-        box(add.x,add.y,add.w,add.h,9,over ? ui.accent : ui.active);
-        icons::draw(icons::Add,add.x+16,add.y+16,over ? ui.logo : ui.accent,15);
-        label(L"添加自选",Label,add.x+27,add.y+16,58,over ? ui.logo : ui.accent);
+        if (over) box(add.x,add.y,add.w,add.h,9,ui.highlight);
+        icons::draw(icons::Add,add.x+16,add.y+16,ui.accent,15);
+        label(L"添加自选",Label,add.x+27,add.y+16,58,ui.accent);
         Bounds fronts=bounds(Fronts);
         icons::button(icons::Globe,Fronts,fronts);
-        if (hover==Fronts) {
-            box(fronts.x-20,footerY()-27,72,26,6,ui.active);
-            label(L"行情站点",Small,fronts.x-20,footerY()-14,72,ui.accent,center);
-        }
     }
     if (watchVenue==4) {
-        label(L"仅提供分时与 K 线",Label,110,footerY()+23,267,ui.muted,right);
+        label(L"延迟行情 · 成交额为美元",Label,110,footerY()+23,327,ui.muted,right);
         return;
     }
     bool abnormal=client.state()!=market::Subscribed && client.state()!=market::Starting && client.state()!=market::Connecting;
     if (abnormal)
         label(market::stateText(client.state()),Small,151,footerY()+23,90,ui.orange);
-    if (*timestamp) label(timestamp,Small,243,footerY()+23,129,ui.muted,right);
-    else if (!abnormal) label(L"等待行情",Small,243,footerY()+23,129,ui.muted,right);
+    if (*timestamp) label(timestamp,Small,303,footerY()+23,129,ui.muted,right);
+    else if (!abnormal) label(L"等待行情",Small,303,footerY()+23,129,ui.muted,right);
+}
+void discover() {
+    Bounds b=bounds(OpenRedNote);
+    bool over=hover==OpenRedNote;
+    if (over) box(b.x,b.y,b.w,b.h,16,ui.highlight);
+    float x=b.x+b.w/2,y=b.y+51;
+    box(x-35,y-35,70,70,17,0xFF2442);
+    ID2D1Bitmap* mark=badges::bitmap(L"REDNOTE").image;
+    if (mark) canvas->DrawBitmap(mark,D2D1::RectF(x-29,y-29,x+29,y+29));
+    else label(L"小红书",Heading,x-35,y,70,0xFFFFFF,center);
+    label(L"点击进入小红书",Body,b.x,b.y+112,b.w,over ? ui.accent : ui.ink,center);
 }
 void board() {
+    if (page==Discover) { discover(); return; }
     if (page==Watch) { watchList(); return; }
     if (page==Flash) { headlines::draw(); return; }
-    if (!hotBoard.count) label(hotEmpty(),Label,12,300,368,ui.muted,center);
+    if (!hotBoard.count) label(hotEmpty(),Label,12,300,430,ui.muted,center);
     for (int i=0;i<hotVisible();++i) topicRow(i);
-    if (hotLimit()) {
-        float track=footerY()-60,h=track*hotRows()/hotBoard.count;
-        box(386,55+(track-h)*hotOffset/hotLimit(),3,h,1.5f,ui.muted);
-    }
     const market::HotStatus& state=client.hotStatus();
     headlines::footer(state.busy,state.failed,state.minutes,hotBoard.fetched,
         !hotBoard.count ? L"正在加载…" : hotBoard.snapshot ? L"微博 · 快照" : L"微博 · 官方");
+}
+namespace indicator {
+float position=0,origin=0;
+DWORD started=0;
+void start(HWND hwnd) {
+    origin=position;
+    started=GetTickCount();
+    if (origin==page || !SetTimer(hwnd,DockSlide,16,NULL)) {
+        KillTimer(hwnd,DockSlide);
+        position=float(page);
+    }
+}
+void advance(HWND hwnd) {
+    float t=std::min(1.0f,(GetTickCount()-started)/220.0f);
+    position=origin+(page-origin)*t*t*(3-2*t);
+    if (t>=1) {
+        position=float(page);
+        KillTimer(hwnd,DockSlide);
+    }
+    InvalidateRect(hwnd,NULL,FALSE);
+}
 }
 void dock() {
     const LPCWSTR tabs[] = {L"概览",L"自选",L"热搜",L"快讯",L"发现"};
     const icons::Kind symbols[]={icons::Grid,icons::Trend,icons::Flame,icons::Bolt,icons::Compass};
     float top=dockY();
-    box(0,top,392,56,0,ui.panel);
-    stroke(0,top+0.5f,392,top+0.5f,ui.line,1);
+    box(0,top,454,56,0,ui.panel);
+    stroke(0,top+0.5f,454,top+0.5f,ui.line,1);
     for (int i=0;i<PageCount;++i) {
         const Bounds b=bounds(TabBase+i);
         bool over=hover==TabBase+i;
         UINT ink=i==page ? ui.accent : over ? ui.ink : ui.muted;
-        if (i==page || over) {
-            box(b.x+6,top+6,b.w-12,44,12,i==page ? ui.active : ui.highlight);
-            if (pressed==TabBase+i) box(b.x+6,top+6,b.w-12,44,12,ui.accent,true);
-        }
+        if (over) box(b.x+5,top+5,b.w-10,45,10,ui.highlight);
         icons::draw(symbols[i],b.x+b.w/2,top+19,ink,19);
         label(tabs[i],Small,b.x,top+38,b.w,ink,center);
     }
+    Bounds first=bounds(TabBase);
+    box(first.x+indicator::position*first.w,top+52,first.w,3,1.5f,ui.accent);
 }
 void toolbar() {
     icons::button(minimal ? icons::Expand : icons::Collapse,ModeButton,bounds(ModeButton),minimal);
     icons::button(lightMode ? icons::Moon : icons::Sun,ThemeButton,bounds(ThemeButton));
     icons::button(icons::Close,CloseButton,bounds(CloseButton));
 }
+// A subtle accent in unused space below shorter lists and index charts.
+void dotField(float base) {
+    for (int row=0;row<7;++row) {
+        for (int col=0;col<20;++col) {
+            float opacity=(7-row)*(20-col)*0.00085f;
+            auto p=D2D1::Point2F(width-19.0f-col*10,base-14-row*10.0f);
+            canvas->FillEllipse(D2D1::Ellipse(p,1,1),color(ui.accent,opacity));
+        }
+    }
+}
 #include "quote_detail.inl"
 #include "panel_state.inl"
 #include "settings_view.inl"
+#include "panel_controls.inl"
 
 void drawHeader() {
     float ease=progress*progress*(3-2*progress);
-    float x=157-145*ease;
+    float x=188-176*ease;
     box(x,11,26,26,8,ui.accent);
     // A continuous N with round joins stays crisp at small sizes.
     const D2D1_POINT_2F mark[]={
@@ -553,7 +607,7 @@ void drawHeader() {
     for (int i=1;i<4;++i) canvas->DrawLine(mark[i-1],mark[i],color(ui.logo),2.4f,roundStroke);
     label(L"NewsX",Brand,x+33,24,62,ui.ink);
     if (tracking && !editing) {
-        const LPCWSTR names[]={L"",L"自选行情",L"微博热搜",L"财联社快讯",L"小红书"};
+        const LPCWSTR names[]={L"",L"自选行情",L"微博热搜",L"财联社快讯",L"发现"};
         if (progress==1 && (minimal || page!=Home)) {
             box(105,17,1,14,0.5f,ui.border);
             label(minimal ? L"极简模式" : names[page],Small,116,24,120,ui.muted);
@@ -570,26 +624,28 @@ void draw() {
         for (int i=0;i<market::Indices;++i) {
             market::Quote q=client.quote(i);
             market::Formatted f(q);
-            float left=10+i*124.0f;
+            float left=10+i*145.0f;
             UINT ink=market::received(client.state(),q) ? quoteColor(f) : ui.muted;
-            label(titles[i],Label,left+12,cy,30,ui.controlInk,center);
-            label(f.price,Brand,left+42,cy-7,72,ink,center);
-            label(f.percent,Small,left+42,cy+9,72,ink,center);
+            label(titles[i],Label,left+20,cy,30,ui.controlInk,center);
+            label(f.price,Brand,left+51,cy-7,72,ink,center);
+            label(f.percent,Small,left+51,cy+9,72,ink,center);
             if (i) box(left-0.5f,cy-10,1,20,0.5f,ui.border);
         }
     } else {
+        if (!reading && !siteview::active() && detail<0 && page==Watch && visibleRows()+2<=MaxRows)
+            dotField(footerY());
         drawHeader();
-        stroke(1,48.5f,391,48.5f,ui.line,1);
+        stroke(1,48.5f,453,48.5f,ui.line,1);
         if (siteview::active()) {
             if (page!=Discover) {
                 icons::button(icons::Back,BackButton,bounds(BackButton),false,ui.ink);
-                headlines::textBlock(siteview::title(),Heading,49,57,253,23,ui.ink);
+                headlines::textBlock(siteview::title(),Heading,49,57,315,23,ui.ink);
                 const Bounds back=bounds(WebBack);
                 if (siteview::canBack()) icons::button(icons::WebBack,WebBack,back,false,ui.ink);
                 else icons::draw(icons::WebBack,back.x+back.w/2,back.y+back.h/2,ui.line);
                 icons::button(icons::Refresh,ArticleRefresh,bounds(ArticleRefresh),false,ui.ink);
             }
-            if (siteview::message()) label(siteview::message(),Label,10,(webTop()+dockY())/2,372,ui.muted,center);
+            if (siteview::message()) label(siteview::message(),Label,10,(webTop()+dockY())/2,434,ui.muted,center);
         } else if (reading) reader::draw();
         else if (detail>=0) drawDetail();
         else if (page==Home) {
@@ -600,6 +656,8 @@ void draw() {
         dock();
         if (editing) drawEditor();
         if (removal::active()) removal::draw();
+        scrollBar::paint();
+        paintHint();
     }
     badges::finish();
     if (!frame::layered && !frame::rim) box(0.5f,0.5f,width-1,float(compact ? compactHeight : height)-1,frame::radius(),ui.border,true);
@@ -626,9 +684,7 @@ void resizePanel(HWND hwnd,bool fold) {
     const bool layered=compact || !siteview::active();
     if (frame::layered!=layered) frame::setLayered(hwnd,layered);
     else if (!layered) frame::update(hwnd,w,h);
-    if (!fold && page==Discover && !siteview::active())
-        openSite(hwnd,siteview::Xiaohongshu);
-    else if (!fold && siteview::active()) {
+    if (!fold && siteview::active()) {
         siteview::resume();
         SetTimer(hwnd,WebHover,100,NULL);
     }
@@ -644,7 +700,7 @@ bool overWebPanel(HWND hwnd) {
     return target==hwnd || (frame::rim && target==frame::rim) || IsChild(hwnd,target);
 }
 void panelHover(HWND hwnd,bool inside) {
-    if (movingPanel || tracking==inside) return;
+    if (movingPanel || scrollBar::dragView || tracking==inside) return;
     if (inside) {
         TRACKMOUSEEVENT event={sizeof(event),TME_LEAVE,hwnd,0};
         if (!TrackMouseEvent(&event)) return;
@@ -660,7 +716,18 @@ void panelHover(HWND hwnd,bool inside) {
     InvalidateRect(hwnd,NULL,FALSE);
 }
 void tick(HWND hwnd,UINT_PTR timer) {
-    if (timer==WebHover) {
+    if (timer==DockSlide) indicator::advance(hwnd);
+    else if (timer==HintTimer) {
+        KillTimer(hwnd,HintTimer);
+        POINT pt;
+        if (hover>=0 && pressed==None && GetCursorPos(&pt) && ScreenToClient(hwnd,&pt) &&
+            hit(MAKELPARAM(pt.x,pt.y))==hover) {
+            hintTarget=hover;
+            hintX=pt.x/scale;
+            hintY=pt.y/scale;
+            InvalidateRect(hwnd,NULL,FALSE);
+        }
+    } else if (timer==WebHover) {
         // WebView2 owns its mouse messages, including direct entry from outside.
         if (siteview::active() && !compact) panelHover(hwnd,overWebPanel(hwnd));
     } else if (timer==Slide) {
@@ -688,8 +755,9 @@ bool clickable(int id) {
     if (removal::active()) return id>=removal::MenuDelete && id<=removal::Dismiss;
     if (editing) return id>=CancelEdit;
     if (id>=VenueBase && id<VenueBase+VenueCount) return true;
+    if (id>=DelayBase && id<DelayBase+visibleRows()) return true;
     if (id==MoreHot || (id>=TopicBase && id<StoryBase)) return true;
-    if (id==WebBack || id==ArticleRefresh || id==MoreFlash || id==FlashRefresh || id==FlashSettings ||
+    if (id==OpenRedNote || id==WebBack || id==ArticleRefresh || id==MoreFlash || id==FlashRefresh || id==FlashSettings ||
         (id>=IntervalBase && id<IntervalBase+6) || (id>=StoryBase && id<StoryBase+flashBoard.count)) return true;
     return id==DeleteWatch || id==AddWatch || id==Fronts || (id>=PeriodBase && id<PeriodBase+4) || isTab(id) || id==BackButton || (id>=ModeButton && id<=CloseButton)
         || (id>=CardBase && id<CardBase+CardCount) || (id>=StockBase && id<StockBase+visibleRows());
@@ -697,7 +765,7 @@ bool clickable(int id) {
 void setPanelCursor(POINT pt,int target) {
     LPCWSTR shape=IDC_ARROW;
     if (detailView::dragging) shape=IDC_SIZEWE;
-    else if (clickable(target)) shape=IDC_HAND;
+    else if (target==ScrollThumb || scrollBar::dragView || clickable(target)) shape=IDC_HAND;
     else if (!removal::active() && target==None && detailView::inPlot(pt.x/scale,pt.y/scale)) shape=IDC_CROSS;
     HCURSOR cursor=LoadCursorW(NULL,shape);
     if (cursor && GetCursor()!=cursor) SetCursor(cursor);
@@ -731,7 +799,7 @@ void leaveSite(HWND hwnd) {
     InvalidateRect(hwnd,NULL,FALSE);
 }
 void siteBack(HWND hwnd) {
-    if (page==Discover) siteview::back();
+    if (page==Discover && siteview::canBack()) siteview::back();
     else leaveSite(hwnd);
 }
 void activate(HWND hwnd,int id) {
@@ -741,6 +809,8 @@ void activate(HWND hwnd,int id) {
         return;
     }
     if (editing) { editorAction(hwnd,id); return; }
+    if (id>=DelayBase) id=StockBase+(id-DelayBase);
+    if (id==OpenRedNote) { openSite(hwnd,siteview::Xiaohongshu); return; }
     if (id==MoreHot) { hotOffset=0; id=TabBase+Hot; }
     if (id>=TopicBase && id<StoryBase) {
         int index=id-TopicBase+(page==Hot ? hotOffset : 0);
@@ -798,13 +868,15 @@ void activate(HWND hwnd,int id) {
         if (!minimal) resizePanel(hwnd,false);
         panelState::save(hwnd);
     } else if (isTab(id)) {
-        if (id==TabBase+Discover && page==Discover && siteview::active()) return;
         if (detail>=0) selectDetail(-1);
         if (siteview::active()) leaveSite(hwnd);
-        page=static_cast<Page>(id-TabBase);
+        Page target=static_cast<Page>(id-TabBase);
+        if (page!=target) {
+            page=target;
+            indicator::start(hwnd);
+        }
         panelState::save(hwnd);
         if (reading) reader::leave();
-        if (page==Discover) openSite(hwnd,siteview::Xiaohongshu);
         headlines::choosing=false;
         if (page!=Flash) headlines::clearImages();
         headlines::scroll(flashScroll);
@@ -917,6 +989,8 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else if (!inTray) tick(hwnd,wp);
         return 0;
     case WM_MOUSEWHEEL: {
+        if (scrollBar::dragView) return 0;
+        updateHover(hwnd,None);
         if (siteview::active()) return 0;
         if (removal::active()) return 0;
         if (editing) {
@@ -947,6 +1021,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_MOUSEMOVE: {
+        if (scrollBar::dragView) { scrollBar::drag(hwnd,GET_Y_LPARAM(lp)/scale); return 0; }
         if (movingPanel) {
             POINT pt;
             if (GetCursorPos(&pt)) {
@@ -1003,7 +1078,19 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONDOWN: {
+        KillTimer(hwnd,HintTimer);
+        hintTarget=None;
         int id=hit(lp);
+        if (id==ScrollThumb) {
+            scrollBar::Thumb t=scrollBar::layout();
+            SetCapture(hwnd);
+            if (GetCapture()==hwnd) {
+                scrollBar::dragView=t.view;
+                scrollBar::grab=GET_Y_LPARAM(lp)/scale-t.y;
+                InvalidateRect(hwnd,NULL,FALSE);
+            }
+            return 0;
+        }
         if (removal::active()) {
             if (id!=None) {
                 pressed=id;
@@ -1041,7 +1128,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_LBUTTONUP:
-        if (movingPanel || detailView::dragging) ReleaseCapture();
+        if (scrollBar::dragView || movingPanel || detailView::dragging) ReleaseCapture();
         else if (pressed!=None) {
             int id=hit(lp);
             bool click=pressed==id;
@@ -1051,6 +1138,19 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_CAPTURECHANGED: {
+        if (scrollBar::dragView) {
+            scrollBar::dragView=scrollBar::NoView;
+            POINT p;
+            RECT area;
+            bool inside=GetCursorPos(&p) && ScreenToClient(hwnd,&p) &&
+                GetClientRect(hwnd,&area) && PtInRect(&area,p);
+            panelHover(hwnd,inside);
+            if (inside) {
+                TRACKMOUSEEVENT event={sizeof(event),TME_LEAVE,hwnd,0};
+                TrackMouseEvent(&event);
+            }
+            updateHover(hwnd,inside ? hit(MAKELPARAM(p.x,p.y)) : None);
+        }
         if (movingPanel) {
             if (draggedPanel && !closing) panelState::save(hwnd);
             movingPanel=false;
@@ -1156,10 +1256,11 @@ int run(HINSTANCE instance) {
     RECT work;
     if (!SystemParametersInfo(SPI_GETWORKAREA,0,&work,0)) return 1;
     bool restored=panelState::restore(work);
+    indicator::position=float(page);
     float dpiX,dpiY;
     factory->GetDesktopDpi(&dpiX,&dpiY);
-    height=std::max(750,std::min(842,int((work.bottom-work.top-24)*96.0f/dpiX)));
-    MaxRows=std::max(1,int((footerY()-WatchTop-4)/47));
+    height=std::max(824,std::min(936,int((work.bottom-work.top-24)*96.0f/dpiX)));
+    MaxRows=std::max(1,int((footerY()-WatchTop-4)/53));
     scale=std::min(dpiX/96.0f,(work.bottom-work.top-24)/float(height));
     scale=std::min(scale,(work.right-work.left)/float(width));
     int w=int(width*scale+0.5f), h=int((compact ? compactHeight : height)*scale+0.5f);
@@ -1177,7 +1278,6 @@ int run(HINSTANCE instance) {
     news::load(client.directory(),flashBoard);
     news::loadHot(client.directory(),hotBoard);
     if (page==Flash) headlines::scroll(0);
-    if (page==Discover && !compact) openSite(hwnd,siteview::Xiaohongshu);
     ShowWindow(hwnd,SW_SHOW);
     UpdateWindow(hwnd);
     MSG msg;

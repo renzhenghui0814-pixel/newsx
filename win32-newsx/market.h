@@ -4,7 +4,7 @@
 #include <ctime>
 
 namespace market {
-const unsigned Version=0x4E58000B;
+const unsigned Version=0x4E58000C;
 const int Indices=3, Gold=3, Dow=4, Nasdaq=5, Fixed=6, MaxWatch=256, Capacity=MaxWatch+Fixed;
 enum State { Starting, NoFront, Connecting, Subscribed, Disconnected, LoginError,
              SubscriptionError, StartError, Stopped, InvalidConfig };
@@ -35,6 +35,8 @@ struct Level { double price, size; };
 struct Depth {
     double open, high, low, volume, upper, lower;
     Level bids[5], asks[5];
+    double overnight;
+    __time64_t overnightTime;
 };
 inline bool cross(int id) { return id>=Gold && id<Fixed; }
 inline bool gold(PCWSTR code) { return !wcscmp(code,L"AU9999"); }

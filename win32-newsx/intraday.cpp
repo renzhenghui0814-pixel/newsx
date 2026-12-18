@@ -215,7 +215,7 @@ void ChartWorker::run() {
                     Lock lock(mutex);
                     view->usVolume[id-Dow].apply(fresh);
                 }
-                if (cached && old.day==fresh.day) {
+                if (cached && old.day==fresh.day && !usStock(fresh.symbol)) {
                     for (int i=0;i<slots(fresh.symbol);++i) {
                         if (!fresh.prices[i]) fresh.prices[i]=old.prices[i];
                         if (!fresh.volumes[i]) fresh.volumes[i]=old.volumes[i];

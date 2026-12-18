@@ -53,6 +53,8 @@ void hide(HWND hwnd) {
     ShowWindow(hwnd,SW_HIDE);
     KillTimer(hwnd,WebHover);
     KillTimer(hwnd,Slide);
+    KillTimer(hwnd,DockSlide);
+    indicator::position=float(page);
     KillTimer(hwnd,Fold);
     KillTimer(hwnd,Unfold);
     tracking=draggedPanel=false;

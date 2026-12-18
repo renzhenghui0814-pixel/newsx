@@ -248,7 +248,7 @@ Quote Client::quote(int id,Depth* depth) const {
         Lock lock(mutex_);
         if (!wcscmp(symbols_.codes[id],shared_->snapshot.codes[id])) {
             q=shared_->snapshot.rows[id];
-            if (q.day!=beijingDay()) clearPrices(q);
+            if (!usStock(q.symbol) && q.day!=beijingDay()) clearPrices(q);
             else if (depth) *depth=shared_->snapshot.depth[id];
         } else identify(q,symbols_,id);
     }

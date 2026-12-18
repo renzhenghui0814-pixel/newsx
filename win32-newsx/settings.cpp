@@ -21,7 +21,7 @@ bool Editor::open(HWND owner,bool addMode,float scale,float top,UINT fill,Client
     font=CreateFontW(-int(14*scale+0.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
     input=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,
-        int(55*scale),int((top+89)*scale),int(282*scale),int(23*scale),owner,NULL,GetModuleHandle(NULL),NULL);
+        int(86*scale),int((top+89)*scale),int(282*scale),int(23*scale),owner,NULL,GetModuleHandle(NULL),NULL);
     if (!input) return false;
     SendMessage(input,WM_SETFONT,WPARAM(font),TRUE);
     SendMessage(input,EM_SETLIMITTEXT,adding ? 40 : 4096,0);

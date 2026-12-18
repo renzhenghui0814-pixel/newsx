@@ -127,9 +127,15 @@ void applyTheme() {
         L"(()=>{if(!/(^|\\.)weibo\\.(cn|com)$|(^|\\.)sina\\.com\\.cn$/.test(location.hostname))return;";
     script+=L"window.__newsxTheme={hideBack:true,loginOnly:true,";
     script+=lightMode ?
-        L"dark:false,bg:'#F3F6FA',surface:'#FFFFFF',raised:'#E1EAF5',fg:'#15263C',secondary:'#536580',link:'#135FAD',border:'#DCE4EE'};" :
-        L"dark:true,bg:'#0C111A',surface:'#161E2B',raised:'#232F41',fg:'#F4F7FC',secondary:'#ADBBD0',link:'#8CCBFF',border:'#293445'};";
+        L"dark:false,bg:'#EFF3F6',surface:'#FFFFFF',raised:'#E1EAF5',fg:'#213340',secondary:'#536672',link:'#216DA6',border:'#D8E2E8'};" :
+        L"dark:true,bg:'#000000',surface:'#171717',raised:'#232323',fg:'#F2F2F2',secondary:'#BDBDBD',link:'#8CC8EF',border:'#373737'};";
     script+=appearance;
+    script+=L"\n;(()=>{const id='newsx-native-scroll';const s=document.getElementById(id)||document.createElement('style');"
+            L"s.id=id;const c=window.__newsxTheme;"
+            L"s.textContent='::-webkit-scrollbar:vertical{width:7px!important}'"
+            L"+'::-webkit-scrollbar-thumb:vertical{background:'+c.secondary+'99!important;border-radius:5px}'"
+            L"+'::-webkit-scrollbar-thumb:vertical:hover{background:'+c.secondary+'!important}';"
+            L"if(!s.isConnected)document.documentElement.appendChild(s);})();";
     script+=L"\n})();";
     web->ExecuteScript(script.c_str(),NULL);
 }
@@ -288,7 +294,7 @@ void theme(bool light) {
     ComPtr<ICoreWebView2Controller2> background;
     if (controller && SUCCEEDED(controller.As(&background))) {
         COREWEBVIEW2_COLOR color={255,255,255,255};
-        if (!light) { color.R=12; color.G=17; color.B=26; }
+        if (!light) { color.R=0; color.G=0; color.B=0; }
         background->put_DefaultBackgroundColor(color);
     }
     if (web && SUCCEEDED(web.As(&newer)) && SUCCEEDED(newer->get_Profile(&profile)))

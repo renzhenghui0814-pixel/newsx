@@ -5,6 +5,8 @@
 #include <ctime>
 #include <algorithm>
 #include <sstream>
+#include <vector>
+#include <cmath>
 
 namespace market {
 namespace {
@@ -90,11 +92,15 @@ void readUsSeries(const Object& node,Quote& q,UsVolume& out,Intraday* chart=NULL
             chart->day=day;
             chart->prices[slot]=price;
         }
-        // UsMinute timestamps are interval ends. 09:30 is the zero baseline;
-        // 09:31 minus 09:30 belongs to the first Yahoo bar (09:30).
+        // Stocks can already carry auction volume at 09:30. Keep it and the final 16:00 print.
         if (!(fields>>total) || (total!=0 && !valid(total))) continue;
-        if (slot>0 && previous==slot-1 && total>prior)
+        if (total<prior) continue;
+        if (chart) {
+            if (previous>=0 || slot==0) chart->volumes[slot]=total-prior;
+        } else if (slot>0 && previous==slot-1 && total>prior) {
+            // Index volumes are aligned to Yahoo interval starts.
             out.bars[slot-1]=total-prior;
+        }
         prior=total;
         previous=slot;
     }
@@ -191,6 +197,7 @@ struct Session {
 bool tencentMinutes(HANDLE stop,Intraday& chart) {
     wchar_t code[9],path[160];
     swprintf_s(code,L"us%s",chart.symbol+2);
+    std::replace(code,code+wcslen(code),L'-',L'.');
     swprintf_s(path,L"/appstock/app/UsMinute/query?code=%s&_=%I64d",code,_time64(NULL));
     Object root;
     if (!download(L"web.ifzq.gtimg.cn",path,L"https://gu.qq.com/",stop,root)) return false;
@@ -202,7 +209,6 @@ bool tencentMinutes(HANDLE stop,Intraday& chart) {
     Quote q={};
     UsVolume volumes={};
     readUsSeries(node,q,volumes,&chart);
-    volumes.apply(chart);
     return chart.day>0;
 }
 bool usMinutes(HANDLE stop,Intraday& chart) {
@@ -267,8 +273,136 @@ bool usMinutes(HANDLE stop,Intraday& chart) {
 }
 bool crossMinutes(int id,HANDLE stop,Intraday& chart) {
     if (id==Gold) return goldMinutes(stop,chart);
-    if (usMinutes(stop,chart)) return true;
-    return usStock(chart.symbol) && WaitForSingleObject(stop,0)==WAIT_TIMEOUT && tencentMinutes(stop,chart);
+    if (usStock(chart.symbol) && tencentMinutes(stop,chart)) return true;
+    return WaitForSingleObject(stop,0)==WAIT_TIMEOUT && usMinutes(stop,chart);
+}
+namespace {
+struct UsRequest {
+    int id;
+    std::wstring symbol;
+    std::string tencent,sina;
+    UsRequest(int slot,PCWSTR code) : id(slot),symbol(code),tencent("us"),sina("gb_") {
+        for (PCWSTR p=code+2;*p;++p) {
+            tencent+=*p==L'-' ? '.' : char(*p);
+            sina+=*p==L'-' ? '$' : char(tolower(int(*p)));
+        }
+    }
+};
+typedef std::vector<std::string> Fields;
+Fields fieldsFor(const std::string& body,const std::string& key,char delimiter) {
+    Fields result;
+    std::string prefix=key+"=\"";
+    size_t pos=body.find(prefix);
+    if (pos==std::string::npos) return result;
+    pos+=prefix.size();
+    size_t end=body.find('"',pos);
+    if (end==std::string::npos) return result;
+    std::istringstream input(body.substr(pos,end-pos));
+    std::string field;
+    while (std::getline(input,field,delimiter)) result.push_back(field);
+    return result;
+}
+double amount(const Fields& fields,size_t i) {
+    if (i>=fields.size()) return 0;
+    double v=strtod(fields[i].c_str(),NULL);
+    return valid(v) ? v : 0;
+}
+// Sina reports Eastern timestamps such as "Dec 17 09:15PM EST".
+int easternDate(const std::string& stamp,int year,int month,int& hour) {
+    char mon[4]={},ap[3]={};
+    int day=0,minute=0;
+    if (sscanf_s(stamp.c_str(),"%3s %d %d:%d%2s",mon,4u,&day,&hour,&minute,ap,3u)!=5 ||
+        day<1 || day>31 || hour<1 || hour>12 || minute<0 || minute>59 ||
+        (strcmp(ap,"AM") && strcmp(ap,"PM"))) return 0;
+    hour=hour%12+(!strcmp(ap,"PM") ? 12 : 0);
+    const char months[]="JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char* p=strstr(months,mon);
+    if (!p || (p-months)%3) return 0;
+    int m=int(p-months)/3+1;
+    if (month==1 && m==12) --year;
+    return year*10000+m*100+day;
+}
+bool stockSnapshot(const Fields& qt,const Fields& sn,Quote& q,Depth& d) {
+    int regularHour=0;
+    int today=beijingDay();
+    int sinaDay=sn.size()>26 ? easternDate(sn[25],today/10000,today/100%100,regularHour) : 0;
+    if (qt.size()>37) {
+        std::wstring stamp(qt[30].begin(),qt[30].end());
+        q.day=dateOf(stamp);
+        setUsTime(q,stamp);
+        q.price=amount(qt,3);
+        q.previous=amount(qt,4);
+        d.open=amount(qt,5);
+        d.high=amount(qt,33);
+        d.low=amount(qt,34);
+        d.volume=amount(qt,36);
+        q.turnover=amount(qt,37);
+    }
+    if (sinaDay && (sinaDay>q.day || !q.price || !q.previous)) {
+        q.day=sinaDay;
+        q.time[0]=0;
+        q.price=amount(sn,1);
+        q.previous=amount(sn,26);
+        d.open=amount(sn,5);
+        d.high=amount(sn,6);
+        d.low=amount(sn,7);
+        d.volume=amount(sn,10);
+        q.turnover=amount(sn,30);
+    }
+    if (!q.price || !q.previous || q.day<20070101 || q.day>today) return false;
+    if (sinaDay==q.day) {
+        if (!q.turnover) q.turnover=amount(sn,30);
+        if (!d.volume) d.volume=amount(sn,10);
+        int hour=0;
+        __time64_t stamp=__time64_t(amount(sn,37)),now=_time64(NULL);
+        // Exclude pre-market and ordinary post-market trades from the night column.
+        if (stamp>now-3600 && stamp<=now+60 && easternDate(sn[24],today/10000,today/100%100,hour)
+            && (hour>=20 || hour<4) && fabs(amount(sn,1)-q.price)<0.011) {
+            d.overnight=amount(sn,21);
+            d.overnightTime=stamp;
+        }
+    }
+    return true;
+}
+}
+void ChartWorker::runUsStocks() {
+    // Batch delayed watch-list snapshots separately from chart and XMD requests.
+    ULONGLONG next[Capacity]={};
+    Symbols symbols={};
+    do {
+        sync(symbols,next);
+        std::vector<UsRequest> batch;
+        std::string qt="/q=",sn="/list=";
+        ULONGLONG now=GetTickCount64();
+        for (int i=Fixed;i<symbols.count && batch.size()<40;++i) {
+            PCWSTR code=symbols.codes[i];
+            if (!usStock(code) || !validSymbol(code) || next[i]>now) continue;
+            if (!batch.empty()) { qt+=','; sn+=','; }
+            batch.push_back(UsRequest(i,code));
+            qt+=batch.back().tencent;
+            sn+=batch.back().sina;
+            next[i]=now+60000;
+        }
+        if (batch.empty()) continue;
+        Object unused;
+        std::string regular,extended;
+        download(L"qt.gtimg.cn",std::wstring(qt.begin(),qt.end()).c_str(),L"https://gu.qq.com/",stop,unused,NULL,&regular);
+        if (WaitForSingleObject(stop,0)!=WAIT_TIMEOUT) break;
+        download(L"hq.sinajs.cn",std::wstring(sn.begin(),sn.end()).c_str(),L"https://finance.sina.com.cn/",stop,unused,NULL,&extended);
+        for (size_t i=0;i<batch.size();++i) {
+            const UsRequest& r=batch[i];
+            Quote q={};
+            Depth d={};
+            if (!stockSnapshot(fieldsFor(regular,"v_"+r.tencent,'~'),fieldsFor(extended,"hq_str_"+r.sina,','),q,d)) continue;
+            Lock lock(mutex);
+            Snapshot& s=view->snapshot;
+            if (r.symbol!=s.codes[r.id] || s.rows[r.id].day>q.day) continue;
+            identify(q,s,r.id);
+            s.rows[r.id]=q;
+            s.depth[r.id]=d;
+        }
+        SetEvent(changed);
+    } while (WaitForSingleObject(stop,1000)==WAIT_TIMEOUT);
 }
 void ChartWorker::runQuotes() {
     HRESULT hr=RoInitialize(RO_INIT_MULTITHREADED);
