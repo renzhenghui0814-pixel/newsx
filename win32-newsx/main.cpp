@@ -538,6 +538,7 @@ void toolbar() {
     icons::button(icons::Close,CloseButton,bounds(CloseButton));
 }
 #include "quote_detail.inl"
+#include "panel_state.inl"
 #include "settings_view.inl"
 
 void drawHeader() {
@@ -604,6 +605,7 @@ void draw() {
     if (!frame::layered && !frame::rim) box(0.5f,0.5f,width-1,float(compact ? compactHeight : height)-1,frame::radius(),ui.border,true);
 }
 
+void openSite(HWND hwnd,siteview::Site site,PCWSTR topic=L"");
 void resizePanel(HWND hwnd,bool fold) {
     if (compact==fold || movingPanel) return;
     RECT r;
@@ -613,8 +615,8 @@ void resizePanel(HWND hwnd,bool fold) {
     if (!GetMonitorInfo(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) return;
     const RECT& work=monitor.rcWork;
     int w=r.right-r.left,h=int((fold ? compactHeight : height)*scale+0.5f);
-    int top=std::max(int(work.top),std::min(int(r.top),int(work.bottom)-h));
-    if (!SetWindowPos(hwnd,HWND_TOPMOST,r.left,top,w,h,SWP_NOACTIVATE|SWP_NOREDRAW)) return;
+    POINT pos=panelState::fit(panelState::anchor,work,w,h);
+    if (!SetWindowPos(hwnd,HWND_TOPMOST,pos.x,pos.y,w,h,SWP_NOACTIVATE|SWP_NOREDRAW)) return;
     compact=fold;
     if (fold && siteview::active()) {
         KillTimer(hwnd,WebHover);
@@ -624,7 +626,9 @@ void resizePanel(HWND hwnd,bool fold) {
     const bool layered=compact || !siteview::active();
     if (frame::layered!=layered) frame::setLayered(hwnd,layered);
     else if (!layered) frame::update(hwnd,w,h);
-    if (!fold && siteview::active()) {
+    if (!fold && page==Discover && !siteview::active())
+        openSite(hwnd,siteview::Xiaohongshu);
+    else if (!fold && siteview::active()) {
         siteview::resume();
         SetTimer(hwnd,WebHover,100,NULL);
     }
@@ -707,7 +711,7 @@ void selectDetail(int id) {
 }
 #include "tray.inl"
 
-void openSite(HWND hwnd,siteview::Site site,PCWSTR topic=L"") {
+void openSite(HWND hwnd,siteview::Site site,PCWSTR topic) {
     RECT area={LONG(6*scale),LONG(webTop()*scale),LONG((width-6)*scale),LONG((dockY()-3)*scale)};
     hover=None;
     useNativeChildren(hwnd,true);
@@ -746,6 +750,7 @@ void activate(HWND hwnd,int id) {
     if (id>=VenueBase && id<VenueBase+VenueCount) {
         watchVenue=id-VenueBase;
         watchOffset=0;
+        panelState::save(hwnd);
         InvalidateRect(hwnd,NULL,FALSE);
         return;
     }
@@ -783,17 +788,21 @@ void activate(HWND hwnd,int id) {
         ui=lightMode ? light : dark;
         RECT bounds;
         if (!frame::layered && GetClientRect(hwnd,&bounds)) frame::update(hwnd,bounds.right,bounds.bottom);
+        panelState::save(hwnd);
         if (siteview::active()) siteview::theme(lightMode);
     } else if (id==ModeButton) {
+        panelState::rememberPosition(hwnd);
         minimal=!minimal;
         KillTimer(hwnd,Fold);
         KillTimer(hwnd,Unfold);
         if (!minimal) resizePanel(hwnd,false);
+        panelState::save(hwnd);
     } else if (isTab(id)) {
         if (id==TabBase+Discover && page==Discover && siteview::active()) return;
         if (detail>=0) selectDetail(-1);
         if (siteview::active()) leaveSite(hwnd);
         page=static_cast<Page>(id-TabBase);
+        panelState::save(hwnd);
         if (reading) reader::leave();
         if (page==Discover) openSite(hwnd,siteview::Xiaohongshu);
         headlines::choosing=false;
@@ -1043,6 +1052,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_CAPTURECHANGED: {
         if (movingPanel) {
+            if (draggedPanel && !closing) panelState::save(hwnd);
             movingPanel=false;
             RECT bounds;
             POINT cursor;
@@ -1107,6 +1117,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_CLOSE: {
         if (closing) return 0;
+        panelState::save(hwnd);
         closing=true;
         HANDLE deadline=CreateThread(NULL,0,closeDeadline,NULL,0,NULL);
         if (deadline) CloseHandle(deadline);
@@ -1144,20 +1155,29 @@ int run(HINSTANCE instance) {
     if (!RegisterClassExW(&wc)) return 1;
     RECT work;
     if (!SystemParametersInfo(SPI_GETWORKAREA,0,&work,0)) return 1;
+    bool restored=panelState::restore(work);
     float dpiX,dpiY;
     factory->GetDesktopDpi(&dpiX,&dpiY);
     height=std::max(750,std::min(842,int((work.bottom-work.top-24)*96.0f/dpiX)));
     MaxRows=std::max(1,int((footerY()-WatchTop-4)/47));
     scale=std::min(dpiX/96.0f,(work.bottom-work.top-24)/float(height));
-    int w=int(width*scale+0.5f), h=int(height*scale+0.5f);
+    scale=std::min(scale,(work.right-work.left)/float(width));
+    int w=int(width*scale+0.5f), h=int((compact ? compactHeight : height)*scale+0.5f);
+    if (!restored) {
+        panelState::anchor.x=work.right-w-24;
+        panelState::anchor.y=(work.bottom+work.top-h)/2;
+    }
+    panelState::anchor=panelState::fit(panelState::anchor,work,w,h);
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,app,WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,
-        work.right-w-24,(work.bottom+work.top-h)/2,w,h,NULL,NULL,instance,NULL);
+        panelState::anchor.x,panelState::anchor.y,w,h,NULL,NULL,instance,NULL);
     if (!hwnd) return 1;
     frame::setLayered(hwnd,true);
     tray::init(hwnd,wc.hIconSm ? wc.hIconSm : wc.hIcon);
     client.start();
     news::load(client.directory(),flashBoard);
     news::loadHot(client.directory(),hotBoard);
+    if (page==Flash) headlines::scroll(0);
+    if (page==Discover && !compact) openSite(hwnd,siteview::Xiaohongshu);
     ShowWindow(hwnd,SW_SHOW);
     UpdateWindow(hwnd);
     MSG msg;

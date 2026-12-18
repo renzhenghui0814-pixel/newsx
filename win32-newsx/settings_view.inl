@@ -114,6 +114,7 @@ void editorAction(HWND hwnd,int id) {
             PCWSTR code=e.data.codes[e.data.watch[e.data.watchCount-1]];
             client.watchList(e.data,e.catalog.nameOf(code));
             watchVenue=e.filter;
+            panelState::save(hwnd);
             watchOffset=std::max(0,filteredWatch()-MaxRows);
         }
         editing.reset();

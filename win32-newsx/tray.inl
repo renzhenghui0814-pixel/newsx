@@ -45,6 +45,7 @@ void hide(HWND hwnd) {
         MessageBoxW(hwnd,L"系统托盘暂时不可用，已保留面板。按 Alt+F4 可退出。",app,MB_ICONWARNING);
         return;
     }
+    panelState::save(hwnd);
     inTray=true;
     if (siteview::active()) siteview::suspend();
     if (removal::active()) removal::close(hwnd);
