@@ -4,7 +4,7 @@
 #include <ctime>
 
 namespace market {
-const unsigned Version=0x4E58000C;
+const unsigned Version=0x4E58000D;
 const int Indices=3, Gold=3, Dow=4, Nasdaq=5, Fixed=6, MaxWatch=256, Capacity=MaxWatch+Fixed;
 enum State { Starting, NoFront, Connecting, Subscribed, Disconnected, LoginError,
              SubscriptionError, StartError, Stopped, InvalidConfig };
@@ -192,6 +192,7 @@ struct Channel {
     Breadth breadth[Capacity];
     Snapshot snapshot;
     ChartState minutes[Capacity];
+    unsigned minuteRevision[Capacity];
     HistoryInfo history[Capacity];
 };
 inline bool valid(double value) { return _finite(value) && value>0 && value<1e15; }

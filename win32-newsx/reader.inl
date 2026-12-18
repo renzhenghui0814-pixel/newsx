@@ -158,6 +158,7 @@ void draw() {
     icons::button(icons::Refresh,ArticleRefresh,bounds(ArticleRefresh),pending);
     stroke(14,86,440,86,ui.line,1);
     float bottom=dockY()-2,y=Top+10-offset;
+    box(9,Top,width-18,bottom-Top,12,ui.panel);
     canvas->PushAxisAlignedClip(D2D1::RectF(0,Top,float(width),bottom),D2D1_ANTIALIAS_MODE_ALIASED);
     for (size_t i=0;i<blocks.size();++i) {
         Block& b=blocks[i];

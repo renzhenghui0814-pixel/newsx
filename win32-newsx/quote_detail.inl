@@ -286,8 +286,9 @@ void drawDetail() {
     market::Quote q=client.quote(detail,&depth);
     bool stock=market::usStock(q.symbol);
     bool index=market::isIndex(q.symbol) || market::cross(detail) || stock;
-    market::Intraday data={};
-    if (stock || detailView::period==market::Minute) data=client.minute(detail);
+    static const market::Intraday empty={};
+    const market::Intraday& data=detailView::period==market::Minute || (stock && !market::valid(q.price))
+        ? client.minute(detail) : empty;
     if (stock && !market::valid(q.price) && (data.state==market::Ready || data.state==market::Cached)) {
         q.previous=data.previous;
         q.day=data.day;
@@ -299,7 +300,6 @@ void drawDetail() {
     }
     detailView::summary(q,depth,index);
     detailView::chart(q,data);
-    if (index) dotField(dockY());
     if (market::cross(detail) || stock) return;
     if (index) detailView::breadthBar(client.breadth(detail));
     if (!index) detailView::book(depth,market::precision(q.symbol));

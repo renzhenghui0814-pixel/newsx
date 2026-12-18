@@ -190,6 +190,7 @@ public:
                 ZeroMemory(&channel.history[i],sizeof(HistoryInfo));
                 ZeroMemory(&channel.breadth[i],sizeof(Breadth));
                 channel.minutes[i]=Loading;
+                ++channel.minuteRevision[i];
                 identify(data_.rows[i],after,i);
                 if (data_.latest==i) data_.latest=0;
             }

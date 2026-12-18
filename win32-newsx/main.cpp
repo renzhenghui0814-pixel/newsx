@@ -57,7 +57,7 @@ const Palette light={
 };
 Palette ui=dark;
 bool lightMode=false, minimal=false, compact=false;
-enum Timer { Slide=1, Fold, Unfold, WebHover, HintTimer, DockSlide };
+enum Timer { Slide=1, Fold, Unfold, WebHover, HintTimer, DockSlide, HoverFrame };
 float progress=0;
 DWORD frameTime=0;
 market::Client client;
@@ -84,6 +84,7 @@ ID2D1Factory* factory;
 IDWriteFactory* writeFactory;
 ID2D1RenderTarget* canvas;
 ID2D1SolidColorBrush* brush;
+namespace sky { void clear(); }
 ID2D1StrokeStyle* roundStroke;
 enum Font { Tiny, Small, Label, Body, Heading, Number, Brand, Hero, MarkCN, MarkLatin, Count };
 IDWriteTextFormat* fonts[Count];
@@ -249,6 +250,7 @@ bool init() {
 }
 namespace badges { void clear(); }
 void discard() {
+    sky::clear();
     badges::clear();
     reader::discardImages();
     headlines::clearImages();
@@ -443,6 +445,7 @@ void venueTab(const Bounds& b,int i,bool selected,bool over) {
     label(venues[i],Label,b.x,b.y+b.h/2,b.w,selected || over ? ui.accent : ui.muted,center);
 }
 void watchList() {
+    box(10,54,width-20,footerY()-60,13,ui.panel);
     int count=filteredWatch();
     for (int i=0;i<VenueCount;++i)
         venueTab(bounds(VenueBase+i),i,i==watchVenue,hover==VenueBase+i);
@@ -531,6 +534,7 @@ void board() {
     if (page==Discover) { discover(); return; }
     if (page==Watch) { watchList(); return; }
     if (page==Flash) { headlines::draw(); return; }
+    box(10,54,width-20,footerY()-60,13,ui.panel);
     if (!hotBoard.count) label(hotEmpty(),Label,12,300,430,ui.muted,center);
     for (int i=0;i<hotVisible();++i) topicRow(i);
     const market::HotStatus& state=client.hotStatus();
@@ -562,7 +566,7 @@ void dock() {
     const LPCWSTR tabs[] = {L"概览",L"自选",L"热搜",L"快讯",L"发现"};
     const icons::Kind symbols[]={icons::Grid,icons::Trend,icons::Flame,icons::Bolt,icons::Compass};
     float top=dockY();
-    box(0,top,454,56,0,ui.panel);
+    box(0,top,float(width),56,0,ui.panel);
     stroke(0,top+0.5f,454,top+0.5f,ui.line,1);
     for (int i=0;i<PageCount;++i) {
         const Bounds b=bounds(TabBase+i);
@@ -579,16 +583,6 @@ void toolbar() {
     icons::button(minimal ? icons::Expand : icons::Collapse,ModeButton,bounds(ModeButton),minimal);
     icons::button(lightMode ? icons::Moon : icons::Sun,ThemeButton,bounds(ThemeButton));
     icons::button(icons::Close,CloseButton,bounds(CloseButton));
-}
-// A subtle accent in unused space below shorter lists and index charts.
-void dotField(float base) {
-    for (int row=0;row<7;++row) {
-        for (int col=0;col<20;++col) {
-            float opacity=(7-row)*(20-col)*0.00085f;
-            auto p=D2D1::Point2F(width-19.0f-col*10,base-14-row*10.0f);
-            canvas->FillEllipse(D2D1::Ellipse(p,1,1),color(ui.accent,opacity));
-        }
-    }
 }
 #include "quote_detail.inl"
 #include "panel_state.inl"
@@ -617,7 +611,6 @@ void drawHeader() {
 }
 void draw() {
     badges::begin();
-    canvas->Clear(D2D1::ColorF(compact ? ui.panel : ui.background));
     if (compact) {
         const float cy=compactHeight*0.5f;
         const LPCWSTR titles[]={L"上证",L"深成",L"创业"};
@@ -632,8 +625,6 @@ void draw() {
             if (i) box(left-0.5f,cy-10,1,20,0.5f,ui.border);
         }
     } else {
-        if (!reading && !siteview::active() && detail<0 && page==Watch && visibleRows()+2<=MaxRows)
-            dotField(footerY());
         drawHeader();
         stroke(1,48.5f,453,48.5f,ui.line,1);
         if (siteview::active()) {
@@ -662,6 +653,8 @@ void draw() {
     badges::finish();
     if (!frame::layered && !frame::rim) box(0.5f,0.5f,width-1,float(compact ? compactHeight : height)-1,frame::radius(),ui.border,true);
 }
+
+#include "aurora.inl"
 
 void openSite(HWND hwnd,siteview::Site site,PCWSTR topic=L"");
 void resizePanel(HWND hwnd,bool fold) {
@@ -888,6 +881,7 @@ void activate(HWND hwnd,int id) {
     else if (id>=CardBase && id<CardBase+CardCount) selectDetail(id-CardBase);
     InvalidateRect(hwnd,NULL,FALSE);
 }
+#include "refresh_view.inl"
 LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if (tray::taskbarCreated && msg==tray::taskbarCreated && !closing) {
         tray::registered=false;
@@ -965,9 +959,13 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(hwnd,&ps);
+        chartHover::cancel(hwnd);
+        if (detail>=0) chartHover::painted=GetTickCount();
         HRESULT hr=E_FAIL;
         if (prepare(hwnd)) {
             canvas->BeginDraw();
+            canvas->Clear(D2D1::ColorF(compact ? ui.panel : ui.background));
+            if (!compact) sky::header();
             draw();
             hr=canvas->EndDraw();
             if (SUCCEEDED(hr) && frame::layered && !frame::present(hwnd)) {
@@ -985,7 +983,11 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
-        if (wp==siteview::IdleTimer) siteview::releaseIfIdle(hwnd);
+        if (wp==HoverFrame) {
+            if (chartHover::waiting && tracking && !inTray && !compact && detail>=0)
+                InvalidateRect(hwnd,NULL,FALSE);
+            chartHover::cancel(hwnd);
+        } else if (wp==siteview::IdleTimer) siteview::releaseIfIdle(hwnd);
         else if (!inTray) tick(hwnd,wp);
         return 0;
     case WM_MOUSEWHEEL: {
@@ -1051,11 +1053,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         bool entered=inside && !tracking;
         panelHover(hwnd,inside);
         if (!compact && !removal::active() && detail>=0) {
-            pointerX=pt.x/scale;
-            pointerY=pt.y/scale;
-            detailView::focusBar=-1;
-            detailView::drag(pointerX);
-            InvalidateRect(hwnd,NULL,FALSE);
+            chartHover::move(hwnd,pt.x/scale,pt.y/scale);
         }
         updateHover(hwnd,inside ? hit(lp) : None);
         // Hover-only buttons appear on entry. During capture WM_SETCURSOR is suppressed.
@@ -1256,6 +1254,7 @@ int run(HINSTANCE instance) {
     RECT work;
     if (!SystemParametersInfo(SPI_GETWORKAREA,0,&work,0)) return 1;
     bool restored=panelState::restore(work);
+    sky::initialize();
     indicator::position=float(page);
     float dpiX,dpiY;
     factory->GetDesktopDpi(&dpiX,&dpiY);
@@ -1304,7 +1303,7 @@ int run(HINSTANCE instance) {
             reader::sync();
             if (editing) editing->sync(client);
             watchOffset=std::min(watchOffset,std::max(0,filteredWatch()-MaxRows));
-            if (!inTray) InvalidateRect(hwnd,NULL,FALSE);
+            if (!inTray && visibleDataChanged()) InvalidateRect(hwnd,NULL,FALSE);
         }
         while (!closing && PeekMessage(&msg,NULL,0,0,PM_REMOVE)) {
             if (msg.message==WM_QUIT) return int(msg.wParam);

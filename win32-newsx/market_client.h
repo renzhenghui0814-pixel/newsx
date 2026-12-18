@@ -24,10 +24,11 @@ public:
     Quote quote(int id,Depth* depth=NULL) const;
     Quote latest() const;
     Breadth breadth(int id) const;
-    Intraday minute(int id) const;
+    unsigned minuteRevision(int id) const { return minuteRevision_[id]; }
+    const Intraday& minute(int id) const;
     const HistoryInfo& history() const { return history_; }
     int barCount(Period p) const { return history_.counts[p]; }
-    bool readBars(Period p,int first,int last,BarWindow& window) const;
+    const BarWindow* bars(Period p,int first,int last) const;
     DWORD signals(HANDLE (&out)[2]) const {
         if (!process_) return 0;
         out[0]=changed_;
@@ -61,5 +62,22 @@ private:
     bool ready_;
     std::wstring directory_;
     HistoryInfo history_;
+    unsigned minuteRevision_[Capacity];
+    // Six overview charts and one non-overview selection, independent of list size.
+    struct MinuteCache {
+        Intraday data;
+        unsigned revision;
+        int day;
+    };
+    mutable MinuteCache minutes_[Fixed+1];
+    struct BarCache {
+        BarWindow data;
+        wchar_t symbol[9];
+        Period period;
+        unsigned revision;
+        int last;
+    };
+    mutable BarCache bars_;
+    bool readBars(Period p,int first,int last,BarWindow& window) const;
 };
 }

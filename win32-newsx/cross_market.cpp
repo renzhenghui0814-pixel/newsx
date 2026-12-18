@@ -427,11 +427,16 @@ void ChartWorker::runQuotes() {
                 if (requestDay!=quote.day || quote.day!=beijingDay()) continue;
                 if (id!=Gold && seriesVolume.day) {
                     UsVolume& saved=view->usVolume[id-Dow];
-                    if (seriesVolume.day>saved.day) saved=seriesVolume;
+                    bool different=seriesVolume.day>saved.day;
+                    if (different) saved=seriesVolume;
                     else if (seriesVolume.day==saved.day) {
                         for (int i=0;i<UsIntervals;++i)
-                            if (seriesVolume.bars[i]>0) saved.bars[i]=seriesVolume.bars[i];
+                            if (seriesVolume.bars[i]>0 && seriesVolume.bars[i]!=saved.bars[i]) {
+                                saved.bars[i]=seriesVolume.bars[i];
+                                different=true;
+                            }
                     }
+                    if (different) ++view->minuteRevision[id];
                 }
                 if (ok) {
                     identify(quote,view->snapshot,id);

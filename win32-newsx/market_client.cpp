@@ -1,4 +1,6 @@
-﻿#include "market_client.h"
+﻿#define NOMINMAX
+#include "market_client.h"
+#include <algorithm>
 #include "market_store.h"
 #include "catalog.h"
 #include <shlobj.h>
@@ -11,6 +13,9 @@ Client::Client() : job_(NULL),process_(NULL),mapping_(NULL),mutex_(NULL),
 void Client::reset() {
     ZeroMemory(&requestedLogos_,sizeof(requestedLogos_));
     logoRevision_=0;
+    ZeroMemory(minuteRevision_,sizeof(minuteRevision_));
+    ZeroMemory(minutes_,sizeof(minutes_));
+    ZeroMemory(&bars_,sizeof(bars_));
     ZeroMemory(&hot_,sizeof(hot_));
     ZeroMemory(&news_,sizeof(news_));
     initialize(symbols_);
@@ -188,6 +193,7 @@ bool Client::refresh() {
                 catalog_=shared_->catalog;
                 news_=shared_->news;
                 logoRevision_=shared_->logoRevision;
+                memcpy(minuteRevision_,shared_->minuteRevision,sizeof(minuteRevision_));
                 hot_=shared_->hot;
                 int id=history_.id;
                 if (id>=0 && !wcscmp(symbols_.codes[id],shared_->snapshot.codes[id]) && shared_->history[id].revision) history_=shared_->history[id];
@@ -234,6 +240,7 @@ void Client::watchList(const Symbols& list,PCWSTR name) {
     }
     for (int i=Fixed;i<next.count;++i)
         if (!next.codes[i][0]) names_[i].clear();
+    bars_.period=Minute;
     symbols_=next;
     if (!process_ || !commands_) return;
     { Lock lock(mutex_); commands_->list=next; }
@@ -254,7 +261,7 @@ Quote Client::quote(int id,Depth* depth) const {
     }
     if ((id==Dow || id==Nasdaq) && valid(q.price) && !q.time[0]) {
         // Prefer the last published minute to the local polling clock.
-        Intraday series=minute(id);
+        const Intraday& series=minute(id);
         for (int i=slots(q.symbol)-1;i>=0;--i) {
             if (!valid(series.prices[i])) continue;
             int m=clockMinute(q.symbol,i,series.day);
@@ -290,11 +297,19 @@ Breadth Client::breadth(int id) const {
     if (b.day && b.day!=beijingDay()) b.state=Unavailable;
     return b;
 }
-Intraday Client::minute(int id) const {
-    Intraday result={};
-    if (id<0 || id>=data().count || directory_.empty()) return result;
-    wcscpy_s(result.symbol,data().codes[id]);
-    result.day=cross(id) || american(result.symbol) ? 0 : beijingDay();
+const Intraday& Client::minute(int id) const {
+    static const Intraday empty={};
+    if (id<0 || id>=data().count || !*data().codes[id] || directory_.empty()) return empty;
+    PCWSTR code=data().codes[id];
+    const int day=cross(id) || american(code) ? 0 : beijingDay();
+    MinuteCache& entry=minutes_[id<Fixed ? id : Fixed];
+    Intraday& result=entry.data;
+    if (entry.day==day && entry.revision==minuteRevision_[id] && !wcscmp(result.symbol,code)) return result;
+    entry.day=day;
+    entry.revision=minuteRevision_[id];
+    ZeroMemory(&result,sizeof(result));
+    wcscpy_s(result.symbol,code);
+    result.day=day;
     ChartState state=Loading;
     if (ready_) { Lock lock(mutex_); if (!wcscmp(symbols_.codes[id],shared_->snapshot.codes[id])) state=shared_->minutes[id]; }
     if (readMinute(chartPath(directory_,result.symbol,Minute),result)) {
@@ -307,9 +322,29 @@ Intraday Client::minute(int id) const {
     } else if (state!=Loading) result.state=Unavailable;
     return result;
 }
+const BarWindow* Client::bars(Period p,int first,int last) const {
+    if (history_.id<0 || history_.id>=symbols_.count || p<Daily || p>Monthly ||
+        first<0 || first>last || last>=barCount(p)) return NULL;
+    PCWSTR code=symbols_.codes[history_.id];
+    const int start=first>29 ? first-29 : 0;
+    if (bars_.period==p && bars_.revision==history_.revision && !wcscmp(bars_.symbol,code) &&
+        bars_.data.start<=start && bars_.last>=last) return &bars_.data;
+    bars_.period=Minute; // A failed or partial read must not leave a valid cache key.
+    // Use spare capacity on either side so small pans stay in memory.
+    const int capacity=int(_countof(bars_.data.rows));
+    int begin=start-(capacity-(last-start+1))/2;
+    begin=std::max(0,std::min(begin,barCount(p)-capacity));
+    int end=std::min(barCount(p)-1,begin+capacity-1);
+    if (!readBars(p,begin,end,bars_.data)) return NULL;
+    wcscpy_s(bars_.symbol,code);
+    bars_.revision=history_.revision;
+    bars_.period=p;
+    bars_.last=end;
+    return &bars_.data;
+}
 bool Client::readBars(Period p,int first,int last,BarWindow& window) const {
     if (history_.id<0 || directory_.empty() || first<0 || first>last || last>=barCount(p)) return false;
-    window.start=first>29 ? first-29 : 0;
+    window.start=first;
     int count=last-window.start+1;
     if (count>int(_countof(window.rows))) return false;
     std::wstring path=chartPath(directory_,data().codes[history_.id],p);

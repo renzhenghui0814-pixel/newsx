@@ -86,20 +86,13 @@ void tooltip(const market::Bar& b,double previous,float x,float y,int digits,con
     left=std::max(plotLeft+2,std::min(left,plotRight-w-2));
     float top=y+14+h<=chartEnd() ? y+14 : y-14-h;
     top=std::max(chartTop()+42,std::min(top,chartEnd()-h-3));
-    // Outline the glyphs only, leaving the plot visible through the tooltip.
-    const auto caption=[&](PCWSTR text,Font font,float tx,float ty,float span,UINT ink,DWRITE_TEXT_ALIGNMENT align) {
-        float p=1/scale;
-        label(text,font,tx-p,ty,span,ui.background,align);
-        label(text,font,tx+p,ty,span,ui.background,align);
-        label(text,font,tx,ty-p,span,ui.background,align);
-        label(text,font,tx,ty+p,span,ui.background,align);
-        label(text,font,tx,ty,span,ink,align);
-    };
+    canvas->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(left,top,left+w,top+h),10,10),
+                                 color(ui.panel,lightMode ? 0.91f : 0.86f));
     box(left,top,w,h,10,ui.border,true);
     stroke(left+12,top+29,left+w-12,top+29,ui.line,1);
     wchar_t date[24];
     swprintf_s(date,L"%04d-%02d-%02d",b.day/10000,b.day/100%100,b.day%100);
-    caption(date,Heading,left+12,top+15,w-24,ui.ink,DWRITE_TEXT_ALIGNMENT_LEADING);
+    label(date,Heading,left+12,top+15,w-24,ui.ink,DWRITE_TEXT_ALIGNMENT_LEADING);
     const LPCWSTR keys[]={L"开盘",L"最高",L"最低",L"收盘",L"涨跌幅",L"成交量",L"成交额",L"MA5",L"MA10",L"MA30"};
     const double values[]={b.open,b.high,b.low,b.close};
     for (int i=0;i<10;++i) {
@@ -117,8 +110,8 @@ void tooltip(const market::Bar& b,double previous,float x,float y,int digits,con
             ink=colors[i-7];
         }
         float row=top+41+17.3f*i;
-        caption(keys[i],Small,left+12,row,52,ui.muted,DWRITE_TEXT_ALIGNMENT_LEADING);
-        caption(value,Label,left+64,row,w-76,ink,right);
+        label(keys[i],Small,left+12,row,52,ui.muted,DWRITE_TEXT_ALIGNMENT_LEADING);
+        label(value,Label,left+64,row,w-76,ink,right);
     }
 }
 void candles(const market::Quote& q) {
@@ -133,14 +126,15 @@ void candles(const market::Quote& q) {
     }
     if (stopped || h.state==market::Cached || h.saveFailed)
         label(h.saveFailed ? L"保存失败" : L"缓存",Tiny,245,chartTop()+20,184,ui.muted,right);
-    market::BarWindow bars;
     Window& w=windows[period];
     pan(w.offset);
     int last=count()-1-w.offset,first=std::max(0,last-w.span+1);
-    if (!client.readBars(period,first,last,bars)) {
+    const market::BarWindow* window=client.bars(period,first,last);
+    if (!window) {
         label(L"读取 K 线缓存失败",Label,15,(top+end)/2,424,ui.muted,center);
         return;
     }
+    const market::BarWindow& bars=*window;
     int digits=market::precision(q.symbol);
     float step=plotWidth/w.span,start=plotLeft+step*0.5f;
     float widthBody=std::max(1.0f/scale,step-1.0f/scale);

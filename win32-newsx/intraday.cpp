@@ -233,7 +233,9 @@ void ChartWorker::run() {
         {
             Lock lock(mutex);
             if (wcscmp(old.symbol,view->snapshot.codes[id])) continue;
-            view->minutes[id]=saved ? Ready : cached ? Cached : Unavailable;
+            ChartState state=saved ? Ready : cached ? Cached : Unavailable;
+            if (saved || state!=view->minutes[id]) ++view->minuteRevision[id];
+            view->minutes[id]=state;
             // Metadata can be valid even when today's series is still empty.
             Quote& q=view->snapshot.rows[id];
             if (id>=Fixed && !q.name[0] && !name.empty() && name.size()<_countof(q.name) && name!=L"-") {
