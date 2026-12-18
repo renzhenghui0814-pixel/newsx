@@ -1,8 +1,16 @@
-﻿// Modal panel drawn in the same Direct2D target as the watch list.
+﻿// Footer popover drawn in the same Direct2D target as the watch list.
 // The single child edit control provides native selection, paste and IME.
 enum EditorTarget { CancelEdit=100, SaveEdit, DismissEdit, RefreshList, EditVenue=104, SourceBase=110, MatchBase=120 };
 float editorHeight() { return editing->adding ? 510.0f : 314.0f; }
-float editorTop() { return (height-editorHeight())/2; }
+float editorTop() { return footerY()-3-editorHeight(); }
+float editorShift() {
+    float anchor=bounds(editing->adding ? AddWatch : Fronts).x;
+    return std::min(anchor,width-342.f-12.f)-25;
+}
+bool insideEditor(float x,float y) {
+    Bounds rect={25+editorShift(),editorTop(),342,editorHeight()};
+    return rect.contains(x,y);
+}
 Bounds editBounds(int id) {
     float top=editorTop(),bottom=top+editorHeight();
     if (id==DismissEdit) return Bounds{317,12+top,30,30};
@@ -14,7 +22,9 @@ Bounds editBounds(int id) {
     return Bounds{44+103.0f*(id-SourceBase),top+188,98,33};
 }
 int editorHit(float x,float y) {
-    x-=dialogShift;
+    if (bounds(AddWatch).contains(x,y)) return AddWatch;
+    if (bounds(Fronts).contains(x,y)) return Fronts;
+    x-=editorShift();
     for (int i=CancelEdit;i<=DismissEdit;++i) if (editBounds(i).contains(x,y)) return i;
     if (editing->adding) {
         for (int i=EditVenue;i<EditVenue+VenueCount;++i) if (editBounds(i).contains(x,y)) return i;
@@ -36,10 +46,9 @@ void editorButton(int id,LPCWSTR title,bool selected=false) {
 void drawEditor() {
     market::Editor& e=*editing;
     float top=editorTop(),bottom=top+editorHeight();
-    canvas->FillRectangle(D2D1::RectF(1,1,width-1,float(height-1)),color(0x020812,lightMode ? 0.25f : 0.56f));
-    CenterDialog centered;
-    box(25,top,342,editorHeight(),16,ui.panel);
-    box(25,top,342,editorHeight(),16,ui.border,true);
+    CenterDialog anchored(editorShift());
+    box(25,top,342,editorHeight(),10,ui.panel);
+    box(25,top,342,editorHeight(),10,ui.line,true);
     label(e.adding ? L"添加自选" : L"行情站点",Heading,44,top+27,215,ui.ink);
     icons::button(icons::Close,DismissEdit,editBounds(DismissEdit));
     stroke(44,top+49,348,top+49,ui.line,1);
@@ -114,7 +123,18 @@ void editorAction(HWND hwnd,int id) {
             watchOffset=std::max(0,filteredWatch()-MaxRows);
         }
         editing.reset();
-        useNativeChildren(hwnd,false);
+        if (!tracking) {
+            POINT pt;
+            RECT clientRect;
+            tracking=GetCursorPos(&pt) && ScreenToClient(hwnd,&pt) &&
+                GetClientRect(hwnd,&clientRect) && PtInRect(&clientRect,pt);
+            if (tracking) {
+                TRACKMOUSEEVENT event={sizeof(event),TME_LEAVE,hwnd,0};
+                TrackMouseEvent(&event);
+            }
+            frameTime=GetTickCount();
+            SetTimer(hwnd,Slide,16,NULL);
+        }
         SetFocus(hwnd);
         hover=None;
         if (save && !adding) {

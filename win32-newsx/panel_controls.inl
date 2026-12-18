@@ -18,7 +18,7 @@ Thumb layout() {
     if (editing) {
         if (!editing->adding) return t;
         t.view=Matches;
-        t.x=dialogShift+348;
+        t.x=editorShift()+348;
         t.top=editorTop()+182;
         visible=7;
         t.limit=float(editing->matches.size())-visible;
@@ -91,7 +91,7 @@ PCWSTR buttonHint(int id) {
         if (id==removal::Cancel) return L"取消";
         return L"删除自选";
     }
-    if (editing) {
+    if (editing && id!=AddWatch && id!=Fronts) {
         if (id==DismissEdit) return L"关闭";
         if (id==CancelEdit) return L"取消";
         if (id==SaveEdit) return editing->adding ? L"添加自选" : L"保存设置";

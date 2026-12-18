@@ -29,6 +29,7 @@ namespace browser {
 void theme(bool light);
 void resume();
 bool mount();
+void sleepBrowser();
 void park();
 HWND host=NULL;
 unsigned ticket=0;
@@ -40,6 +41,7 @@ HWND panel=NULL;
 const UINT IdleDelay=3*60*1000;
 HWND idleOwner=NULL;
 ULONGLONG idleDeadline=0;
+bool idleRequested=false;
 RECT area={};
 std::wstring folder,keyword,url,desktopAgent;
 Site site=Weibo;
@@ -64,6 +66,7 @@ void cancelIdle() {
     idleDeadline=0;
 }
 void releaseBrowser() {
+    idleRequested=false;
     ++generation;
     creating=false;
     ComPtr<ICoreWebView2Controller> old;
@@ -317,6 +320,7 @@ HRESULT attach(unsigned serial,HRESULT hr,ICoreWebView2Controller* created) {
         if (visible) notify(L"网页初始化失败，请更新 WebView2 后重试");
         return S_OK;
     }
+    if (!visible && idleRequested) sleepBrowser();
     if (visible && bridge::current(ticket)) {
         theme(lightMode);
         navigateEntry();
@@ -364,16 +368,37 @@ void follow() {
     link.swap(popup);
     if (visible && web && http(link.c_str())) web->Navigate(link.c_str());
 }
-void releaseIfIdle(HWND hwnd) {
+// Closing the last controller starts process teardown. On affected systems
+// the IME blocks inside DLL detach and Windows waits synchronously for the
+// browser thread even after its child window has been detached from NewsX.
+void sleepBrowser() {
+    cancelIdle();
+    if (visible || exiting) return;
+    idleRequested=true;
+    std::wstring().swap(appearance);
+    if (!web) return; // A pending controller will sleep when it attaches.
+    ComPtr<ICoreWebView2_3> power;
+    if (FAILED(web.As(&power))) return; // Leave the hidden blank page alive.
+    const unsigned serial=generation;
+    power->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
+        [serial](HRESULT hr,BOOL suspended)->HRESULT {
+            // A quick reopen may have raced the asynchronous suspend request.
+            if (serial==generation && !exiting && !idleRequested && web && SUCCEEDED(hr) && suspended) {
+                ComPtr<ICoreWebView2_3> current;
+                if (SUCCEEDED(web.As(&current))) current->Resume();
+            }
+            return S_OK;
+        }).Get());
+}
+void sleepIfIdle(HWND hwnd) {
     // KillTimer does not remove a WM_TIMER already queued before a reopen.
     if (idleOwner!=hwnd || visible || exiting) return;
     ULONGLONG now=GetTickCount64();
     if (now<idleDeadline) {
-        SetTimer(hwnd,IdleTimer,UINT(idleDeadline-now),NULL);
+        if (!SetTimer(hwnd,IdleTimer,UINT(idleDeadline-now),NULL)) sleepBrowser();
         return;
     }
-    cancelIdle();
-    releaseBrowser();
+    sleepBrowser();
 }
 void suspend() {
     if (!visible) return;
@@ -392,10 +417,7 @@ void suspend() {
     if (panel && !visible && (controller || creating)) {
         idleOwner=host;
         idleDeadline=GetTickCount64()+IdleDelay;
-        if (!SetTimer(idleOwner,IdleTimer,IdleDelay,NULL)) {
-            cancelIdle();
-            releaseBrowser();
-        }
+        if (!SetTimer(idleOwner,IdleTimer,IdleDelay,NULL)) sleepBrowser();
     }
 }
 void close() {
@@ -417,6 +439,11 @@ void shutdown() {
 void resume() {
     if (!panel || exiting) return;
     cancelIdle();
+    if (idleRequested) {
+        idleRequested=false;
+        ComPtr<ICoreWebView2_3> power;
+        if (web && SUCCEEDED(web.As(&power))) power->Resume();
+    }
     visible=true;
     ++request;
     if (!host || folder.empty() || url.empty()) { notify(L"无法打开网页"); return; }
@@ -434,14 +461,16 @@ void resume() {
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [serial](HRESULT hr,ICoreWebView2Environment* env)->HRESULT {
             if (serial!=generation) return S_OK;
-            if (!visible || !bridge::current(ticket)) { creating=false; return S_OK; }
+            // Finish an in-flight creation even when the user has left. The
+            // controller stays hidden and attach() checks the current ticket.
+            if (exiting) { creating=false; return S_OK; }
             if (FAILED(hr) || !env || FAILED(env->CreateCoreWebView2Controller(host,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [serial](HRESULT code,ICoreWebView2Controller* created)->HRESULT {
                         return attach(serial,code,created);
                     }).Get()))) {
                 creating=false;
-                notify(L"无法创建网页，请检查 WebView2 运行时");
+                if (visible) notify(L"无法创建网页，请检查 WebView2 运行时");
             }
             return S_OK;
         }).Get());

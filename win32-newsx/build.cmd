@@ -33,5 +33,5 @@ rc /nologo /fo build\site_theme.res site_view.rc || exit /b 1
 cl %FLAGS% /I"%NEWSX_WEBVIEW2_SDK%\include" /Fo:build\site_view.obj site_view.cpp || exit /b 1
 copy /y "%NEWSX_WEBVIEW2_SDK%\x64\WebView2Loader.dll" "%NEWSX_BIN%\" >nul || exit /b 1
 cl %FLAGS% /Fo:build\main.obj main.cpp || exit /b 1
-link /nologo /OUT:"%NEWSX_BIN%\NewsX.exe" build\main.obj build\logos.res build\site_view.obj build\site_theme.res "%NEWSX_WEBVIEW2_SDK%\x64\WebView2Loader.dll.lib" ole32.lib build\market_client.obj build\market_store.obj build\settings.obj build\newsx.res runtimeobject.lib shell32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib /SUBSYSTEM:WINDOWS /OPT:REF
+link /nologo /OUT:"%NEWSX_BIN%\NewsX.exe" build\main.obj build\logos.res build\site_view.obj build\site_theme.res "%NEWSX_WEBVIEW2_SDK%\x64\WebView2Loader.dll.lib" ole32.lib build\market_client.obj build\market_store.obj build\settings.obj build\newsx.res windowscodecs.lib runtimeobject.lib shell32.lib user32.lib gdi32.lib d2d1.lib dwrite.lib /SUBSYSTEM:WINDOWS /OPT:REF
 exit /b %errorlevel%

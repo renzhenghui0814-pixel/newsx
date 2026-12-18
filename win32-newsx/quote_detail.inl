@@ -96,7 +96,45 @@ void book(const market::Depth& d,int digits) {
     }
 }
 
-void breadthBar(const market::Breadth& b) {
+// Hit-test the last painted proportions without taking the market mutex on mouse moves.
+struct BreadthLayout {
+    int owner;
+    float edges[4];
+    int target;
+    float start[3],weight[3];
+    DWORD since;
+    void reset() {
+        owner=target=-1;
+        since=0;
+        for (int i=0;i<3;++i) start[i]=weight[i]=0;
+    }
+    void animate(HWND hwnd,int next) {
+        DWORD now=GetTickCount();
+        if (target!=next) {
+            // Start from the displayed weights, even when crossing several
+            // segments before the previous transition has finished.
+            for (int i=0;i<3;++i) start[i]=weight[i];
+            target=next;
+            since=now;
+        }
+        float t=std::min(1.f,(now-since)/160.f);
+        if (t<1.f && !SetTimer(hwnd,BreadthFrame,16,NULL)) t=1.f;
+        float ease=t*t*(3.f-2.f*t);
+        for (int i=0;i<3;++i)
+            weight[i]=start[i]*(1.f-ease)+(i==target ? ease : 0.f);
+    }
+    int hit(float x,float y) const {
+        if (detail!=owner || x<23 || x>=431) return -1;
+        float local=y-(chartEnd()+18);
+        // Equal-width legend targets keep even a very small flat segment accessible.
+        if (local>=53 && local<79) return int((x-23)/136);
+        if (local>=29 && local<50)
+            for (int i=0;i<3;++i) if (x<edges[i+1]) return i;
+        return -1;
+    }
+};
+BreadthLayout breadthLayout={-1,{},-1,{},{},0};
+void breadthBar(HWND hwnd,const market::Breadth& b,bool draggingChart) {
     const float y=chartEnd()+18;
     int total=b.up+b.flat+b.down;
     bool available=(b.state==market::Ready || b.state==market::Cached) && total>0;
@@ -113,19 +151,45 @@ void breadthBar(const market::Breadth& b) {
     const int counts[]={b.up,b.flat,b.down};
     const UINT colors[]={ui.up,ui.muted,ui.down};
     const LPCWSTR titles[]={L"上涨",L"平盘",L"下跌"};
-    float x=23;
-    if (!available) box(x,y+35,408,9,4.5f,ui.line);
+    if (!available) breadthLayout.reset();
+    else breadthLayout.owner=detail;
+    float* edges=breadthLayout.edges;
+    if (available) {
+        edges[0]=23;
+        edges[1]=23+408.f*b.up/total;
+        edges[2]=23+408.f*(b.up+b.flat)/total;
+        edges[3]=431;
+    } else box(23,y+35,408,9,4.5f,ui.line);
+    int active=tracking && !draggingChart && !removal::active()
+        ? breadthLayout.hit(pointerX,pointerY) : -1;
+    if (available) breadthLayout.animate(hwnd,active);
+    const float* weight=breadthLayout.weight;
+    float emphasis=weight[0]+weight[1]+weight[2];
+    // Show only the dominant caption so the numbers never overlap.
+    int caption=int(std::max_element(weight,weight+3)-weight);
+    float opacity=2.f*weight[caption]-emphasis;
+    if (opacity>0.f) {
+        wchar_t pct[40];
+        swprintf_s(pct,L"%s %.2f%%",titles[caption],100.0*counts[caption]/total);
+        label(pct,Label,95,y+14,106,colors[caption],DWRITE_TEXT_ALIGNMENT_LEADING,opacity);
+    }
     for (int i=0;i<3;++i) {
         if (available && counts[i]) {
-            float w=408.0f*counts[i]/total;
+            float w=edges[i+1]-edges[i];
             float gap=std::min(1.5f,w*0.15f);
-            box(x+gap/2,y+35,w-gap,9,std::min(3.0f,(w-gap)/2),colors[i]);
-            x+=w;
+            float lift=2.5f*weight[i];
+            float radius=std::min(3.0f,(w-gap)/2);
+            D2D1_RECT_F rect=D2D1::RectF(edges[i]+gap/2,y+35-lift,edges[i+1]-gap/2,y+44+lift);
+            canvas->FillRoundedRectangle(D2D1::RoundedRect(rect,radius,radius),
+                color(colors[i],1.f-0.62f*(emphasis-weight[i])));
         }
         wchar_t text[40];
         if (available) swprintf_s(text,L"%s %d 家",titles[i],counts[i]);
         else swprintf_s(text,L"%s —",titles[i]);
-        label(text,Body,23+136.0f*i,y+65,136.0f,colors[i],i==0 ? DWRITE_TEXT_ALIGNMENT_LEADING : i==1 ? center : right);
+        DWRITE_TEXT_ALIGNMENT align=i==0 ? DWRITE_TEXT_ALIGNMENT_LEADING : i==1 ? center : right;
+        float x=23+136.f*i;
+        if (weight[i]<1.f) label(text,Body,x,y+65,136,colors[i],align,1.f-weight[i]);
+        if (weight[i]>0.f) label(text,Heading,x,y+65,136,colors[i],align,weight[i]);
     }
 }
 void fillSeries(const D2D1_POINT_2F* points,int count,float top,float bottom,UINT tint) {
@@ -281,7 +345,7 @@ void chart(const market::Quote& q,const market::Intraday& data) {
     }
 }
 }
-void drawDetail() {
+void drawDetail(HWND hwnd) {
     market::Depth depth={};
     market::Quote q=client.quote(detail,&depth);
     bool stock=market::usStock(q.symbol);
@@ -301,6 +365,6 @@ void drawDetail() {
     detailView::summary(q,depth,index);
     detailView::chart(q,data);
     if (market::cross(detail) || stock) return;
-    if (index) detailView::breadthBar(client.breadth(detail));
+    if (index) detailView::breadthBar(hwnd,client.breadth(detail),detailView::dragging);
     if (!index) detailView::book(depth,market::precision(q.symbol));
 }

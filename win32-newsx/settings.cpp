@@ -6,22 +6,48 @@
 #include <ctime>
 
 namespace market {
-Editor::Editor() : adding(false),revision(0),choice(-1),offset(0),filter(0),input(NULL),font(NULL),background(NULL) {
+// Direct2D presents the panel with UpdateLayeredWindow. Keep the native EDIT
+// in a small owned popup so opening it never replaces the panel render target.
+static LRESULT CALLBACK inputProc(HWND wnd,UINT msg,WPARAM wp,LPARAM lp) {
+    HWND owner=GetWindow(wnd,GW_OWNER);
+    if (msg==WM_CTLCOLOREDIT || msg==WM_COMMAND || msg==WM_MOUSEWHEEL)
+        return SendMessageW(owner,msg,wp,lp);
+    if (msg==WM_CLOSE) { PostMessageW(owner,WM_KEYDOWN,VK_ESCAPE,0); return 0; }
+    return DefWindowProcW(wnd,msg,wp,lp);
+}
+void Editor::position(HWND owner) {
+    POINT pt=origin;
+    if (host && ClientToScreen(owner,&pt))
+        SetWindowPos(host,NULL,pt.x,pt.y,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
+}
+Editor::Editor() : adding(false),revision(0),choice(-1),offset(0),filter(0),host(NULL),input(NULL),font(NULL),background(NULL) {
     initialize(data);
 }
 Editor::~Editor() {
-    if (input) DestroyWindow(input);
+    if (host) DestroyWindow(host);
     if (font) DeleteObject(font);
     if (background) DeleteObject(background);
 }
-bool Editor::open(HWND owner,bool addMode,float scale,float top,UINT fill,Client& client) {
+bool Editor::open(HWND owner,bool addMode,float scale,float left,float top,UINT fill,Client& client) {
     adding=addMode;
     if (!load(config,data)) return false;
     background=CreateSolidBrush(RGB(fill>>16,(fill>>8)&255,fill&255));
     font=CreateFontW(-int(14*scale+0.5f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
         OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+    WNDCLASSW wc={};
+    wc.lpfnWndProc=inputProc;
+    wc.hInstance=GetModuleHandleW(NULL);
+    wc.lpszClassName=L"NewsX.EditorInput";
+    if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
+    origin.x=int(left*scale+0.5f);
+    origin.y=int((top+89)*scale+0.5f);
+    int w=int(282*scale),h=int(23*scale);
+    host=CreateWindowExW(WS_EX_TOOLWINDOW,wc.lpszClassName,L"",WS_POPUP|WS_CLIPCHILDREN,
+        0,0,w,h,owner,NULL,wc.hInstance,NULL);
+    if (!host) return false;
+    position(owner);
     input=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|ES_AUTOHSCROLL,
-        int(86*scale),int((top+89)*scale),int(282*scale),int(23*scale),owner,NULL,GetModuleHandle(NULL),NULL);
+        0,0,w,h,host,NULL,wc.hInstance,NULL);
     if (!input) return false;
     SendMessage(input,WM_SETFONT,WPARAM(font),TRUE);
     SendMessage(input,EM_SETLIMITTEXT,adding ? 40 : 4096,0);
@@ -38,7 +64,11 @@ bool Editor::open(HWND owner,bool addMode,float scale,float top,UINT fill,Client
         SetWindowTextW(input,addresses.c_str());
         SendMessage(input,EM_SETSEL,0,-1);
     }
+    InvalidateRect(owner,NULL,FALSE);
+    UpdateWindow(owner);
+    ShowWindow(host,SW_SHOWNOACTIVATE);
     SetFocus(input);
+    InvalidateRect(owner,NULL,FALSE);
     return true;
 }
 void Editor::sync(Client& client) {

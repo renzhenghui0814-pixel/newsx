@@ -15,6 +15,10 @@ inline bool company(PCWSTR code) {
 inline std::wstring path(const std::wstring& directory,PCWSTR code) {
     return directory+L"\\logo-v1-"+code+L".bin";
 }
+// Keep existing provider caches usable offline while upgrading US symbols.
+inline std::wstring apiPath(const std::wstring& directory,PCWSTR code) {
+    return directory+L"\\logo-us-v2-"+code+L".bin";
+}
 struct Worker {
     market::Channel* view;
     market::Commands* commands;

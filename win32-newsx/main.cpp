@@ -18,6 +18,8 @@
 #include "market_format.h"
 #include "news.h"
 #include "stock_logo.h"
+#include <wincodec.h>
+#include <wrl/client.h>
 #include "site_view.h"
 #include <cmath>
 
@@ -52,13 +54,13 @@ const Palette dark={
     0x232323,0xDEDEDE
 };
 const Palette light={
-    0xEFF3F6,0xAEBFC9,0x213340,0x536672,0x216DA6,0xD8E2E8,0xFFFFFF,0xB54450,0x14765D,
+    0xFFFFFF,0xAEBFC9,0x213340,0x536672,0x216DA6,0xD8E2E8,0xFFFFFF,0xB54450,0x14765D,
     0xEAF2FC,0xD5E8FF,0xFFF0E5,0xA94409,0xB92945,0x94600C,0xFFE2E9,0xFFE3CE,0xFFFFFF,
     0xE1EAF5,0x233F60
 };
 Palette ui=dark;
 bool lightMode=false, minimal=false, compact=false;
-enum Timer { Slide=1, Fold, Unfold, WebHover, HintTimer, DockSlide, HoverFrame };
+enum Timer { Slide=1, Fold, Unfold, WebHover, HintTimer, DockSlide, HoverFrame, BreadthFrame };
 float progress=0;
 DWORD frameTime=0;
 market::Client client;
@@ -131,8 +133,7 @@ Bounds bounds(int id) {
     if (id>=IntervalBase) return Bounds{18,footerY()-189+30.0f*(id-IntervalBase),150,29};
     if (id==MoreFlash || id==MoreHot) return Bounds{363,feedTop(id==MoreHot)+4,70,32};
     if (id==FlashSettings || id==FlashRefresh) return Bounds{id==FlashSettings ? 12.0f : 50.0f,footerY()+6,34,34};
-    if (id==AddWatch) return Bounds{14,footerY()+7,90,32};
-    if (id==Fronts) return Bounds{111,footerY()+7,32,32};
+    if (id==AddWatch || id==Fronts) return Bounds{id==AddWatch ? 12.0f : 50.0f,footerY()+6,34,34};
     if (id<=CloseButton) return Bounds{340+36.0f*id,9,30,30};
     if (id>=PeriodBase && id<PeriodBase+4) return Bounds{23+50.0f*(id-PeriodBase),chartTop()+7,44,26};
     if (id==OpenRedNote) return Bounds{(width-152)*0.5f,49+(dockY()-49)*0.40f-70,152,140};
@@ -299,10 +300,10 @@ void stroke(float x,float y,float a,float b,UINT rgb,float weight=1.4f) {
     canvas->DrawLine(D2D1::Point2F(x,y),D2D1::Point2F(a,b),color(rgb),weight);
 }
 void label(LPCWSTR s,Font font,float x,float cy,float w,UINT rgb,
-           DWRITE_TEXT_ALIGNMENT align=DWRITE_TEXT_ALIGNMENT_LEADING) {
+           DWRITE_TEXT_ALIGNMENT align=DWRITE_TEXT_ALIGNMENT_LEADING,float opacity=1.f) {
     fonts[font]->SetTextAlignment(align);
     canvas->DrawText(s,static_cast<UINT32>(wcslen(s)),fonts[font],
-        D2D1::RectF(x,cy-(font==Hero ? 19 : 12),x+w,cy+(font==Hero ? 19 : 12)),color(rgb),D2D1_DRAW_TEXT_OPTIONS_CLIP);
+        D2D1::RectF(x,cy-(font==Hero ? 19 : 12),x+w,cy+(font==Hero ? 19 : 12)),color(rgb,opacity),D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 const DWRITE_TEXT_ALIGNMENT center = DWRITE_TEXT_ALIGNMENT_CENTER, right = DWRITE_TEXT_ALIGNMENT_TRAILING;
 
@@ -397,9 +398,9 @@ void selectDetail(int id);
 const float dialogShift=(width-392)*0.5f;
 struct CenterDialog {
     D2D1::Matrix3x2F base;
-    CenterDialog() {
+    explicit CenterDialog(float shift=dialogShift) {
         canvas->GetTransform(&base);
-        canvas->SetTransform(D2D1::Matrix3x2F::Translation(dialogShift,0)*base);
+        canvas->SetTransform(D2D1::Matrix3x2F::Translation(shift,0)*base);
     }
     ~CenterDialog() { canvas->SetTransform(base); }
 };
@@ -446,7 +447,6 @@ void venueTab(const Bounds& b,int i,bool selected,bool over) {
     label(venues[i],Label,b.x,b.y+b.h/2,b.w,selected || over ? ui.accent : ui.muted,center);
 }
 void watchList() {
-    box(10,54,width-20,footerY()-60,13,ui.panel);
     int count=filteredWatch();
     for (int i=0;i<VenueCount;++i)
         venueTab(bounds(VenueBase+i),i,i==watchVenue,hover==VenueBase+i);
@@ -476,7 +476,7 @@ void watchList() {
         headlines::textBlock(name,Heading,60,cy-19,144.0f,21,over ? ui.accent : ui.ink);
         if (wcslen(q.symbol)>=3) {
             wchar_t venue[3]={q.symbol[0],q.symbol[1],0};
-            box(60,cy+3,21,14,4,over ? ui.active : ui.panel);
+            if (over) box(60,cy+3,21,14,4,ui.active);
             label(venue,Tiny,60,cy+10,21,over ? ui.accent : ui.muted,center);
             label(q.symbol+2,Small,86,cy+10,92,ui.muted);
         }
@@ -501,14 +501,10 @@ void watchList() {
     wchar_t timestamp[32]=L"";
     if (latest->day && latest->time[0]) swprintf_s(timestamp,L"%02d/%02d  %s",latest->day/100%100,latest->day%100,latest->time);
     stroke(12,footerY(),442,footerY(),ui.line,1);
-    if (tracking && !editing) {
-        Bounds add=bounds(AddWatch);
-        bool over=hover==AddWatch;
-        if (over) box(add.x,add.y,add.w,add.h,9,ui.highlight);
-        icons::draw(icons::Add,add.x+16,add.y+16,ui.accent,15);
-        label(L"添加自选",Label,add.x+27,add.y+16,58,ui.accent);
+    if (tracking || editing) {
+        icons::button(icons::Add,AddWatch,bounds(AddWatch),editing && editing->adding,ui.ink);
         Bounds fronts=bounds(Fronts);
-        icons::button(icons::Globe,Fronts,fronts);
+        icons::button(icons::Globe,Fronts,fronts,editing && !editing->adding);
     }
     if (watchVenue==4) {
         label(L"延迟行情 · 成交额为美元",Label,110,footerY()+23,327,ui.muted,right);
@@ -535,7 +531,6 @@ void board() {
     if (page==Discover) { discover(); return; }
     if (page==Watch) { watchList(); return; }
     if (page==Flash) { headlines::draw(); return; }
-    box(10,54,width-20,footerY()-60,13,ui.panel);
     if (!hotBoard.count) label(hotEmpty(),Label,12,300,430,ui.muted,center);
     for (int i=0;i<hotVisible();++i) topicRow(i);
     const market::HotStatus& state=client.hotStatus();
@@ -601,7 +596,7 @@ void drawHeader() {
     };
     for (int i=1;i<4;++i) canvas->DrawLine(mark[i-1],mark[i],color(ui.logo),2.4f,roundStroke);
     label(L"NewsX",Brand,x+33,24,62,ui.ink);
-    if (tracking && !editing) {
+    if (tracking || editing) {
         const LPCWSTR names[]={L"",L"自选行情",L"微博热搜",L"财联社快讯",L"发现"};
         if (progress==1 && (minimal || page!=Home)) {
             box(105,17,1,14,0.5f,ui.border);
@@ -610,7 +605,7 @@ void drawHeader() {
         toolbar();
     }
 }
-void draw() {
+void draw(HWND hwnd) {
     badges::begin();
     if (compact) {
         const float cy=compactHeight*0.5f;
@@ -639,7 +634,7 @@ void draw() {
             }
             if (siteview::message()) label(siteview::message(),Label,10,(webTop()+dockY())/2,434,ui.muted,center);
         } else if (reading) reader::draw();
-        else if (detail>=0) drawDetail();
+        else if (detail>=0) drawDetail(hwnd);
         else if (page==Home) {
             for (int i=0;i<CardCount;++i) marketCard(i);
             feed(feedTop(true),true);
@@ -781,7 +776,7 @@ void tick(HWND hwnd,UINT_PTR timer) {
 }
 bool clickable(int id) {
     if (removal::active()) return id>=removal::MenuDelete && id<=removal::Dismiss;
-    if (editing) return id>=CancelEdit;
+    if (editing) return id==AddWatch || id==Fronts || id>=CancelEdit;
     if (id>=VenueBase && id<VenueBase+VenueCount) return true;
     if (id>=DelayBase && id<DelayBase+visibleRows()) return true;
     if (id==MoreHot || (id>=TopicBase && id<StoryBase)) return true;
@@ -799,6 +794,7 @@ void setPanelCursor(POINT pt,int target) {
     if (cursor && GetCursor()!=cursor) SetCursor(cursor);
 }
 void selectDetail(int id) {
+    detailView::breadthLayout.reset();
     detail=id;
     detailView::resetChart();
     hover=None;
@@ -835,7 +831,12 @@ void activate(HWND hwnd,int id) {
         tray::hide(hwnd);
         return;
     }
-    if (editing) { editorAction(hwnd,id); return; }
+    if (editing) {
+        if (id!=AddWatch && id!=Fronts) { editorAction(hwnd,id); return; }
+        bool same=editing->adding==(id==AddWatch);
+        editorAction(hwnd,CancelEdit);
+        if (same) return;
+    }
     if (id>=DelayBase) id=StockBase+(id-DelayBase);
     if (id==OpenRedNote) { openSite(hwnd,siteview::Xiaohongshu); return; }
     if (id==MoreHot) { hotOffset=0; id=TabBase+Hot; }
@@ -869,13 +870,11 @@ void activate(HWND hwnd,int id) {
     else if (id==AddWatch || id==Fronts) {
         KillTimer(hwnd,Fold);
         hover=None;
-        useNativeChildren(hwnd,true);
         editing.reset(new market::Editor());
         editing->adding=id==AddWatch;
         editing->filter=watchVenue;
-        if (!editing->open(hwnd,id==AddWatch,scale,editorTop(),ui.background,client)) {
+        if (!editing->open(hwnd,id==AddWatch,scale,editorShift()+55,editorTop(),ui.background,client)) {
             editing.reset();
-            useNativeChildren(hwnd,false);
             MessageBox(hwnd,L"无法打开设置，请检查配置文件。",app,MB_ICONWARNING);
         }
     } else if (id>=PeriodBase && id<PeriodBase+4) {
@@ -925,9 +924,11 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch (msg) {
     case WM_SHOWWINDOW:
         frame::show(wp!=0);
+        if (editing && editing->host) ShowWindow(editing->host,wp ? SW_SHOWNOACTIVATE : SW_HIDE);
         break;
     case WM_MOVE:
         frame::move(hwnd);
+        if (editing) editing->position(hwnd);
         siteview::moved();
         break;
     case siteview::DetachedMessage:
@@ -1004,7 +1005,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             canvas->BeginDraw();
             canvas->Clear(D2D1::ColorF(compact ? ui.panel : ui.background));
             if (!compact) sky::header();
-            draw();
+            draw(hwnd);
             hr=canvas->EndDraw();
             if (SUCCEEDED(hr) && frame::layered && !frame::present(hwnd)) {
                 useNativeChildren(hwnd,true);
@@ -1021,7 +1022,11 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         return 0;
     }
     case WM_TIMER:
-        if (wp==HoverFrame) {
+        if (wp==BreadthFrame) {
+            KillTimer(hwnd,BreadthFrame);
+            if (!inTray && !compact && detail>=0 && detailView::breadthLayout.owner==detail)
+                InvalidateRect(hwnd,NULL,FALSE);
+        } else if (wp==HoverFrame) {
             if (chartHover::waiting && tracking && !inTray && !compact && detail>=0)
                 InvalidateRect(hwnd,NULL,FALSE);
             chartHover::cancel(hwnd);
@@ -1101,6 +1106,13 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     case WM_MOUSELEAVE:
         if (!inTray) {
             updateHover(hwnd,None);
+            POINT pt;
+            if (editing && GetCursorPos(&pt) && WindowFromPoint(pt)==editing->input) {
+                // WM_MOUSELEAVE consumed the tracking request. Re-arm it on
+                // return from the input without starting a header animation.
+                tracking=false;
+                return 0;
+            }
             panelHover(hwnd,overWebPanel(hwnd));
         }
         return 0;
@@ -1117,6 +1129,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         KillTimer(hwnd,HintTimer);
         hintTarget=None;
         int id=hit(lp);
+        if (editing && id==None && !insideEditor(GET_X_LPARAM(lp)/scale,GET_Y_LPARAM(lp)/scale)) {
+            editorAction(hwnd,CancelEdit);
+            return 0;
+        }
         if (id==ScrollThumb) {
             scrollBar::Thumb t=scrollBar::layout();
             SetCapture(hwnd);

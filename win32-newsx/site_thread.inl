@@ -63,7 +63,7 @@ DWORD WINAPI run(void*) {
         while (!done && PeekMessageW(&msg,NULL,0,0,PM_REMOVE)) {
             if (msg.message==WM_QUIT) { done=true; break; }
             if (msg.hwnd==browser::host && msg.message==WM_TIMER && msg.wParam==browser::IdleTimer) {
-                browser::releaseIfIdle(msg.hwnd);
+                browser::sleepIfIdle(msg.hwnd);
                 continue;
             }
             TranslateMessage(&msg);

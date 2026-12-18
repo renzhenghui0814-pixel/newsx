@@ -46,6 +46,23 @@ bool decode(IWICImagingFactory* factory,std::string& bytes,Tile& tile) {
     return visible>32 || (opaque>128 && clear>512);
 }
 
+bool fetchUS(IWICImagingFactory* factory,PCWSTR code,HANDLE stop,Tile& tile) {
+    std::wstring ticker=code+2;
+    std::replace(ticker.begin(),ticker.end(),L'-',L'.');
+    std::wstring url=L"/ticker/"+ticker+L".png?size=128&fallback=none";
+    Object unused;
+    std::string bytes;
+    if (!download(L"logoapi.sh",url.c_str(),NULL,stop,unused,NULL,&bytes) ||
+        !decode(factory,bytes,tile)) return false;
+    // Avoid replacing an existing symbol with an illegible horizontal banner.
+    int top=Edge,bottom=-1;
+    for (int i=0;i<int(Edge*Edge);++i) if ((tile.pixels[i]>>24)>=64) {
+        top=std::min(top,i/int(Edge));
+        bottom=i/int(Edge);
+    }
+    return bottom-top+1>=int(Edge/4);
+}
+
 bool fetch(IWICImagingFactory* factory,PCWSTR symbol,HANDLE stop,Tile& tile) {
     std::wstring ticker=symbol+2;
     if (!market::american(symbol)) ticker+=symbol[0]==L'B' ? L".BJ" : symbol[1]==L'H' ? L".SS" : L".SZ";
@@ -59,10 +76,11 @@ bool fetch(IWICImagingFactory* factory,PCWSTR symbol,HANDLE stop,Tile& tile) {
     }
     return false;
 }
-bool current(const std::wstring& file) {
+bool current(const std::wstring& file,bool allowExpired=false) {
     WIN32_FILE_ATTRIBUTE_DATA meta={};
     if (!GetFileAttributesExW(file.c_str(),GetFileExInfoStandard,&meta) ||
         meta.nFileSizeHigh || meta.nFileSizeLow!=sizeof(Tile)) return false;
+    if (allowExpired) return true;
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
     ULARGE_INTEGER stamp,clock;
@@ -85,12 +103,22 @@ void Worker::run() {
             if (WaitForSingleObject(stop,0)!=WAIT_TIMEOUT) break;
             PCWSTR code=list.codes[i];
             if (code[8] || !company(code)) continue;
-            std::wstring file=path(directory,code);
+            const bool us=market::usStock(code);
+            std::wstring file=us ? apiPath(directory,code) : path(directory,code);
             if (current(file) || retry[code]>GetTickCount64()) continue;
             if (!factory && FAILED(CoCreateInstance(CLSID_WICImagingFactory,NULL,CLSCTX_INPROC_SERVER,
                                                       IID_PPV_ARGS(&factory)))) break;
             Tile tile;
-            if (fetch(factory.Get(),code,stop,tile) && market::writeAtomic(file,&tile,sizeof(tile))) {
+            bool found=us && fetchUS(factory.Get(),code,stop,tile);
+            if (us && !found) {
+                retry[code]=GetTickCount64()+30*60*1000;
+                // Keep a previously successful LogoAPI image on transient errors.
+                if (!current(file,true)) {
+                    file=path(directory,code);
+                    if (!current(file)) found=fetch(factory.Get(),code,stop,tile);
+                }
+            } else if (!us) found=fetch(factory.Get(),code,stop,tile);
+            if (found && market::writeAtomic(file,&tile,sizeof(tile))) {
                 { market::Lock lock(mutex); ++view->logoRevision; }
                 SetEvent(changed);
             } else retry[code]=GetTickCount64()+30*60*1000;

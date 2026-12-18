@@ -125,6 +125,7 @@ void move(HWND hwnd,float x,float y) {
     } else if ((oldX!=x || oldY!=y) && (inPlot(x,y) || inPlot(oldX,oldY))) {
         changed=true;
     }
-    if (changed || bookRow(oldX,oldY)!=bookRow(x,y)) request(hwnd);
+    if (changed || bookRow(oldX,oldY)!=bookRow(x,y) ||
+        (!dragging && breadthLayout.hit(oldX,oldY)!=breadthLayout.hit(x,y))) request(hwnd);
 }
 }
