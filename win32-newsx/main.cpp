@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <shellapi.h>
+#include <imm.h>
 #include <roapi.h>
 #include "settings.h"
 #include <memory>
@@ -787,7 +788,6 @@ void leaveSite(HWND hwnd) {
     }
     siteview::close();
     useNativeChildren(hwnd,false);
-    SetFocus(hwnd);
     hover=None;
     InvalidateRect(hwnd,NULL,FALSE);
 }
@@ -896,6 +896,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         frame::move(hwnd);
         siteview::moved();
         break;
+    case siteview::DetachedMessage:
+        if (siteview::detached(lp) && !closing && !inTray && !editing && GetActiveWindow()==hwnd)
+            SetFocus(hwnd);
+        return 0;
     case siteview::LinkMessage:
         if (siteview::current(lp)) siteview::follow();
         return 0;
@@ -987,8 +991,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             if (chartHover::waiting && tracking && !inTray && !compact && detail>=0)
                 InvalidateRect(hwnd,NULL,FALSE);
             chartHover::cancel(hwnd);
-        } else if (wp==siteview::IdleTimer) siteview::releaseIfIdle(hwnd);
-        else if (!inTray) tick(hwnd,wp);
+        } else if (!inTray) tick(hwnd,wp);
         return 0;
     case WM_MOUSEWHEEL: {
         if (scrollBar::dragView) return 0;
@@ -1271,6 +1274,8 @@ int run(HINSTANCE instance) {
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,app,WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,
         panelState::anchor.x,panelState::anchor.y,w,h,NULL,NULL,instance,NULL);
     if (!hwnd) return 1;
+    // Direct2D panel has no text input. EDIT and browser children keep their own IME contexts.
+    ImmAssociateContext(hwnd,NULL);
     frame::setLayered(hwnd,true);
     tray::init(hwnd,wc.hIconSm ? wc.hIconSm : wc.hIcon);
     client.start();

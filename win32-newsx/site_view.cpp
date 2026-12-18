@@ -3,9 +3,36 @@
 #include <wrl.h>
 #include <cwchar>
 #include <WebView2.h>
+#include <deque>
+#include <imm.h>
+#pragma comment(lib,"imm32.lib")
 
 namespace siteview {
-namespace {
+// Panel commands are asynchronous and carry a page ticket. COM interfaces
+// stay in the browser STA.
+namespace bridge {
+struct State {
+    unsigned ticket;
+    PCWSTR message;
+    bool back;
+};
+SRWLOCK guard=SRWLOCK_INIT;
+State state={};
+bool current(unsigned ticket) {
+    AcquireSRWLockShared(&guard);
+    bool same=state.ticket==ticket;
+    ReleaseSRWLockShared(&guard);
+    return same;
+}
+}
+namespace browser {
+void theme(bool light);
+void resume();
+bool mount();
+void park();
+HWND host=NULL;
+unsigned ticket=0;
+const UINT_PTR IdleTimer=0x5742;
 using Microsoft::WRL::ComPtr;
 using Microsoft::WRL::Callback;
 HWND panel=NULL;
@@ -62,9 +89,19 @@ std::wstring topicUrl(PCWSTR topic) {
     }
     return result+L"%23&page_type=searchall";
 }
+void publish() {
+    AcquireSRWLockExclusive(&bridge::guard);
+    bool same=bridge::state.ticket==ticket;
+    if (same) {
+        bridge::state.message=status;
+        bridge::state.back=visible && backEnabled;
+    }
+    ReleaseSRWLockExclusive(&bridge::guard);
+    if (same && panel) InvalidateRect(panel,NULL,FALSE);
+}
 void notify(PCWSTR text) {
     status=text;
-    if (panel) InvalidateRect(panel,NULL,FALSE);
+    publish();
 }
 bool http(PCWSTR uri) {
     return uri && (!_wcsnicmp(uri,L"https://",8) || !_wcsnicmp(uri,L"http://",7));
@@ -82,7 +119,7 @@ void updateBack() {
     }
     if (backEnabled!=(available!=FALSE)) {
         backEnabled=available!=FALSE;
-        if (panel) InvalidateRect(panel,NULL,FALSE);
+        publish();
     }
 }
 void startHistory() {
@@ -186,7 +223,7 @@ bool configure(unsigned serial) {
             LPWSTR uri=NULL;
             if (serial==generation && visible && expected.empty() && !status && SUCCEEDED(args->get_Uri(&uri)) && http(uri)) {
                 popup=uri;
-                PostMessageW(panel,LinkMessage,0,request);
+                PostMessageW(panel,LinkMessage,0,ticket);
             }
             CoTaskMemFree(uri);
             return S_OK;
@@ -245,7 +282,11 @@ bool configure(unsigned serial) {
             if (!ok && error==COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED && !status) return S_OK;
             if (ok) { startHistory(); applyTheme(); }
             updateBack();
-            controller->put_IsVisible(ok);
+            if (!bridge::current(ticket)) return S_OK;
+            if (ok && !mount()) ok=FALSE;
+            if (FAILED(controller->put_IsVisible(ok))) ok=FALSE;
+            if (ok && bridge::current(ticket)) ShowWindow(host,SW_SHOWNOACTIVATE);
+            else park();
             notify(ok ? NULL : failureText());
             return S_OK;
         }).Get(),&token))) return false;
@@ -257,7 +298,7 @@ bool configure(unsigned serial) {
                 kind==COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && SUCCEEDED(args->get_VirtualKey(&key)) &&
                 (key==VK_ESCAPE || key==VK_F5)) {
                 args->put_Handled(TRUE);
-                PostMessageW(panel,KeyMessage,key,request);
+                PostMessageW(panel,KeyMessage,key,ticket);
             }
             return S_OK;
         }).Get(),&token);
@@ -276,17 +317,31 @@ HRESULT attach(unsigned serial,HRESULT hr,ICoreWebView2Controller* created) {
         if (visible) notify(L"网页初始化失败，请更新 WebView2 后重试");
         return S_OK;
     }
-    if (visible) {
+    if (visible && bridge::current(ticket)) {
         theme(lightMode);
         navigateEntry();
     }
     return S_OK;
 }
+// The web window is a child only while displaying a page. Detach it
+// before closing the controller so input queues separate before teardown.
+void park() {
+    if (!host || !IsWindow(host)) return;
+    ShowWindow(host,SW_HIDE);
+    if (GetParent(host)) SetParent(host,NULL);
+    if (!GetParent(host)) SetWindowLongPtrW(host,GWL_STYLE,WS_POPUP|WS_CLIPCHILDREN);
 }
-bool current(LPARAM serial) { return visible && unsigned(serial)==request; }
-bool active() { return panel!=NULL; }
-PCWSTR title() { return keyword.c_str(); }
-PCWSTR message() { return status; }
+RECT placement={};
+bool mount() {
+    if (!host || !IsWindow(panel)) return false;
+    if (GetParent(host)!=panel) {
+        SetWindowLongPtrW(host,GWL_STYLE,WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS);
+        SetParent(host,panel);
+        if (GetParent(host)!=panel || !bridge::current(ticket)) return false;
+    }
+    return SetWindowPos(host,HWND_TOP,placement.left,placement.top,area.right,area.bottom,
+                        SWP_NOACTIVATE|SWP_FRAMECHANGED)!=FALSE;
+}
 void theme(bool light) {
     lightMode=light;
     ComPtr<ICoreWebView2_13> newer;
@@ -330,11 +385,12 @@ void suspend() {
     resetHistory=historyReady=backEnabled=false;
     historyRoot.clear();
     popup.clear();
+    park();
     if (controller) controller->put_IsVisible(FALSE);
     // Release page content without repeatedly tearing down the browser process.
     if (web) web->Navigate(L"about:blank");
     if (panel && !visible && (controller || creating)) {
-        idleOwner=panel;
+        idleOwner=host;
         idleDeadline=GetTickCount64()+IdleDelay;
         if (!SetTimer(idleOwner,IdleTimer,IdleDelay,NULL)) {
             cancelIdle();
@@ -352,6 +408,7 @@ void close() {
 void shutdown() {
     if (exiting) return;
     exiting=true;
+    park();
     cancelIdle();
     visible=false;
     panel=NULL;
@@ -362,7 +419,7 @@ void resume() {
     cancelIdle();
     visible=true;
     ++request;
-    if (folder.empty() || url.empty()) { notify(L"无法打开网页"); return; }
+    if (!host || folder.empty() || url.empty()) { notify(L"无法打开网页"); return; }
     notify(loadingText());
     if (controller) {
         controller->put_Bounds(area);
@@ -377,8 +434,8 @@ void resume() {
         Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>(
         [serial](HRESULT hr,ICoreWebView2Environment* env)->HRESULT {
             if (serial!=generation) return S_OK;
-            if (!visible) { creating=false; return S_OK; }
-            if (FAILED(hr) || !env || FAILED(env->CreateCoreWebView2Controller(panel,
+            if (!visible || !bridge::current(ticket)) { creating=false; return S_OK; }
+            if (FAILED(hr) || !env || FAILED(env->CreateCoreWebView2Controller(host,
                 Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
                     [serial](HRESULT code,ICoreWebView2Controller* created)->HRESULT {
                         return attach(serial,code,created);
@@ -395,9 +452,9 @@ void resume() {
 }
 bool canBack() { return visible && backEnabled; }
 void back() {
-    if (!canBack() || !web) return;
+    if (!browser::canBack() || !web) return;
     backEnabled=false;
-    InvalidateRect(panel,NULL,FALSE);
+    publish();
     if (FAILED(web->GoBack())) updateBack();
 }
 void refresh() {
@@ -412,7 +469,8 @@ void refresh() {
 void open(HWND parent,const std::wstring& dir,RECT bounds,Site target,PCWSTR topic,bool light) {
     close();
     panel=parent;
-    area=bounds;
+    placement=bounds;
+    area=RECT{0,0,bounds.right-bounds.left,bounds.bottom-bounds.top};
     folder=dir.empty() ? L"" : dir+L"\\WeiboWebView2";
     site=target;
     keyword=site==Xiaohongshu ? L"小红书" : topic;
@@ -420,4 +478,6 @@ void open(HWND parent,const std::wstring& dir,RECT bounds,Site target,PCWSTR top
     lightMode=light;
     resume();
 }
+}
+#include "site_thread.inl"
 }
