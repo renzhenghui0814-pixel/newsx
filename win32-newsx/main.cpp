@@ -658,18 +658,40 @@ void draw() {
 #include "aurora.inl"
 
 void openSite(HWND hwnd,siteview::Site site,PCWSTR topic=L"");
+// Keep the native panel in its existing Z order and at full size. Folding
+// normally changes only the DIB contents, not the desktop window geometry.
+void alignCapsule(HWND hwnd) {
+    RECT bounds;
+    if (!GetWindowRect(hwnd,&bounds)) return;
+    MONITORINFO monitor={};
+    monitor.cbSize=sizeof(monitor);
+    if (!GetMonitorInfo(MonitorFromPoint(panelState::anchor,MONITOR_DEFAULTTONEAREST),&monitor)) return;
+    int w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;
+    POINT capsule=panelState::fit(panelState::anchor,monitor.rcWork,w,frame::capsulePixels());
+    POINT full=panelState::fit(capsule,monitor.rcWork,w,h);
+    frame::stripTop=int(capsule.y-full.y);
+    frame::destination=full;
+    frame::reposition=full.x!=bounds.left || full.y!=bounds.top;
+}
 void resizePanel(HWND hwnd,bool fold) {
     if (compact==fold || movingPanel) return;
     RECT r;
-    GetWindowRect(hwnd,&r);
-    MONITORINFO monitor={};
-    monitor.cbSize=sizeof(monitor);
-    if (!GetMonitorInfo(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) return;
-    const RECT& work=monitor.rcWork;
-    int w=r.right-r.left,h=int((fold ? compactHeight : height)*scale+0.5f);
-    POINT pos=panelState::fit(panelState::anchor,work,w,h);
-    if (!SetWindowPos(hwnd,HWND_TOPMOST,pos.x,pos.y,w,h,SWP_NOACTIVATE|SWP_NOREDRAW)) return;
+    if (!GetWindowRect(hwnd,&r)) return;
+    int w=r.right-r.left,h=int(height*scale+0.5f);
+    if (!fold && r.bottom-r.top!=h) {
+        // A non-layered rendering fallback may have used a short HWND.
+        MONITORINFO monitor={};
+        monitor.cbSize=sizeof(monitor);
+        if (!GetMonitorInfo(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)) return;
+        POINT pos=panelState::fit(panelState::anchor,monitor.rcWork,w,h);
+        if (!SetWindowPos(hwnd,NULL,pos.x,pos.y,w,h,SWP_NOACTIVATE|SWP_NOREDRAW|
+            SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING)) return;
+    }
     compact=fold;
+    KillTimer(hwnd,Slide);
+    progress=tracking ? 1.0f : 0.0f;
+    if (fold) alignCapsule(hwnd);
+    else frame::stripTop=0;
     if (fold && siteview::active()) {
         KillTimer(hwnd,WebHover);
         siteview::suspend();
@@ -702,12 +724,13 @@ void panelHover(HWND hwnd,bool inside) {
     tracking=inside;
     if (!inside) { hover=None; draggedPanel=false; }
     frameTime=GetTickCount();
-    SetTimer(hwnd,Slide,16,NULL);
+    if (!compact) SetTimer(hwnd,Slide,16,NULL);
+    else progress=inside ? 1.0f : 0.0f;
     KillTimer(hwnd,Fold);
     KillTimer(hwnd,Unfold);
     if (minimal && inside && compact && !draggedPanel) SetTimer(hwnd,Unfold,260,NULL);
     if (!editing && !removal::active() && minimal && !inside && !compact) SetTimer(hwnd,Fold,230,NULL);
-    InvalidateRect(hwnd,NULL,FALSE);
+    if (!compact) InvalidateRect(hwnd,NULL,FALSE);
 }
 void tick(HWND hwnd,UINT_PTR timer) {
     if (timer==DockSlide) indicator::advance(hwnd);
@@ -735,6 +758,17 @@ void tick(HWND hwnd,UINT_PTR timer) {
         if (movingPanel || (compact && draggedPanel)) {
             KillTimer(hwnd,timer);
             return;
+        }
+        if (timer==Unfold && compact) {
+            RECT strip={};
+            POINT mouse={};
+            bool inside=GetWindowRect(hwnd,&strip) && GetCursorPos(&mouse);
+            frame::visibleRect(strip);
+            if (!inside || !PtInRect(&strip,mouse)) {
+                KillTimer(hwnd,Unfold);
+                panelHover(hwnd,false);
+                return;
+            }
         }
         if (timer==Fold && overWebPanel(hwnd)) {
             KillTimer(hwnd,Fold);
@@ -1039,18 +1073,19 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
                     if (GetMonitorInfo(MonitorFromPoint(pt,MONITOR_DEFAULTTONEAREST),&monitor)) {
                         const RECT& work=monitor.rcWork;
                         x=std::max(int(work.left),std::min(x,int(work.right-(rect.right-rect.left))));
-                        y=std::max(int(work.top),std::min(y,int(work.bottom-(rect.bottom-rect.top))));
+                        y=std::max(int(work.top),std::min(y+frame::stripTop,int(work.bottom)-frame::capsulePixels()))-frame::stripTop;
                     }
                 }
                 if (x!=rect.left || y!=rect.top) {
                     draggedPanel=true;
-                    SetWindowPos(hwnd,NULL,x,y,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE);
+                    SetWindowPos(hwnd,NULL,x,y,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING);
                 }
             }
             return 0;
         }
         RECT r;
         GetClientRect(hwnd,&r);
+        frame::visibleRect(r);
         POINT pt={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
         bool inside=PtInRect(&r,pt)!=FALSE;
         bool entered=inside && !tracking;
@@ -1112,8 +1147,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             InvalidateRect(hwnd,NULL,FALSE);
         } else if (editing) SetFocus(editing->input);
         else if (compact || GET_Y_LPARAM(lp)<48*scale) {
-            // A system caption drag can restore its initial rectangle after a
-            // hover timer resizes the panel. Capture only position changes.
+            // Capture only position changes. Do not expand during a capsule drag.
             RECT rect;
             POINT pt;
             if (GetWindowRect(hwnd,&rect) && GetCursorPos(&pt)) {
@@ -1153,12 +1187,22 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
             updateHover(hwnd,inside ? hit(MAKELPARAM(p.x,p.y)) : None);
         }
         if (movingPanel) {
-            if (draggedPanel && !closing) panelState::save(hwnd);
+            if (draggedPanel && !closing) {
+                panelState::save(hwnd);
+                if (compact && frame::layered) {
+                    alignCapsule(hwnd);
+                    discard();
+                }
+            }
             movingPanel=false;
-            RECT bounds;
-            POINT cursor;
-            bool inside=!closing && !inTray && GetWindowRect(hwnd,&bounds) &&
-                GetCursorPos(&cursor) && PtInRect(&bounds,cursor);
+            RECT bounds={};
+            POINT cursor={};
+            bool inside=!closing && !inTray && GetWindowRect(hwnd,&bounds) && GetCursorPos(&cursor);
+            if (inside) {
+                if (frame::reposition) OffsetRect(&bounds,frame::destination.x-bounds.left,frame::destination.y-bounds.top);
+                frame::visibleRect(bounds);
+                inside=PtInRect(&bounds,cursor)!=FALSE;
+            }
             if (inside) {
                 TRACKMOUSEEVENT track={sizeof(track),TME_LEAVE,hwnd,0};
                 TrackMouseEvent(&track);
@@ -1265,14 +1309,16 @@ int run(HINSTANCE instance) {
     MaxRows=std::max(1,int((footerY()-WatchTop-4)/53));
     scale=std::min(dpiX/96.0f,(work.bottom-work.top-24)/float(height));
     scale=std::min(scale,(work.right-work.left)/float(width));
-    int w=int(width*scale+0.5f), h=int((compact ? compactHeight : height)*scale+0.5f);
+    int w=int(width*scale+0.5f), h=int(height*scale+0.5f);
     if (!restored) {
         panelState::anchor.x=work.right-w-24;
         panelState::anchor.y=(work.bottom+work.top-h)/2;
     }
-    panelState::anchor=panelState::fit(panelState::anchor,work,w,h);
+    panelState::anchor=panelState::fit(panelState::anchor,work,w,compact ? frame::capsulePixels() : h);
+    POINT origin=panelState::fit(panelState::anchor,work,w,h);
+    frame::stripTop=int(panelState::anchor.y-origin.y);
     HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,app,WS_POPUP|WS_SYSMENU|WS_CLIPCHILDREN,
-        panelState::anchor.x,panelState::anchor.y,w,h,NULL,NULL,instance,NULL);
+        origin.x,origin.y,w,h,NULL,NULL,instance,NULL);
     if (!hwnd) return 1;
     // Direct2D panel has no text input. EDIT and browser children keep their own IME contexts.
     ImmAssociateContext(hwnd,NULL);

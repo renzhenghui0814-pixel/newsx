@@ -105,6 +105,17 @@ HBITMAP dib=NULL;
 HGDIOBJ original=NULL;
 DWORD* pixels=NULL;
 SIZE extent={};
+// The HWND keeps its expanded bounds. Transparent pixels outside this strip
+// pass mouse input through to the desktop, even when the capsule is low.
+int stripTop=0,paintHeight=0;
+int capsulePixels() { return int(compactHeight*scale+0.5f); }
+void visibleRect(RECT& rect) {
+    if (!compact || !layered) return;
+    rect.top+=stripTop;
+    rect.bottom=rect.top+capsulePixels();
+}
+POINT destination={};
+bool reposition=false;
 struct Sample { int offset; unsigned outer,inner; };
 std::vector<Sample> corners;
 void clearSurface() {
@@ -126,6 +137,15 @@ void setLayered(HWND hwnd,bool enable) {
     } else SetWindowLongPtrW(hwnd,GWL_EXSTYLE,style & ~LONG_PTR(WS_EX_LAYERED));
     layered=(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&WS_EX_LAYERED)!=0;
     if (!layered) {
+        reposition=false;
+        // Only the opaque fallback needs a physical capsule-sized window.
+        if (compact) {
+            RECT bounds;
+            if (GetWindowRect(hwnd,&bounds))
+                SetWindowPos(hwnd,NULL,bounds.left,bounds.top+stripTop,bounds.right-bounds.left,
+                    capsulePixels(),SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING);
+            stripTop=0;
+        }
         RECT rect;
         if (GetClientRect(hwnd,&rect)) update(hwnd,rect.right,rect.bottom);
     }
@@ -167,24 +187,29 @@ bool createSurface(const RECT& rect) {
     void* bits=NULL;
     dib=CreateDIBSection(surface,&info,DIB_RGB_COLORS,&bits,NULL,0);
     if (!dib || !bits) { clearSurface(); return false; }
-    pixels=static_cast<DWORD*>(bits);
+    RECT paint=rect;
+    visibleRect(paint);
+    if (paint.top<0 || paint.bottom>h) { clearSurface(); return false; }
+    paintHeight=paint.bottom-paint.top;
+    if (compact) ZeroMemory(bits,size_t(w)*h*sizeof(DWORD));
+    pixels=static_cast<DWORD*>(bits)+paint.top*w;
     original=SelectObject(surface,dib);
     ID2D1DCRenderTarget* target=NULL;
     D2D1_RENDER_TARGET_PROPERTIES props=D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_PREMULTIPLIED));
-    if (FAILED(factory->CreateDCRenderTarget(&props,&target)) || FAILED(target->BindDC(surface,&rect))) {
+    if (FAILED(factory->CreateDCRenderTarget(&props,&target)) || FAILED(target->BindDC(surface,&paint))) {
         release(target);
         clearSurface();
         return false;
     }
     canvas=target;
-    buildMask(w,h);
+    buildMask(w,paintHeight);
     return true;
 }
 bool present(HWND hwnd) {
     GdiFlush();
-    const int w=extent.cx,h=extent.cy;
+    const int w=extent.cx,h=paintHeight;
     const DWORD border=0xFF000000u|ui.border;
     for (int x=0;x<w;++x) pixels[x]=pixels[(h-1)*w+x]=border;
     for (int y=0;y<h;++y) pixels[y*w]=pixels[(y+1)*w-1]=border;
@@ -199,6 +224,8 @@ bool present(HWND hwnd) {
     }
     POINT origin={};
     BLENDFUNCTION blend={AC_SRC_OVER,0,255,AC_SRC_ALPHA};
-    return UpdateLayeredWindow(hwnd,NULL,NULL,&extent,surface,&origin,0,&blend,ULW_ALPHA)!=FALSE;
+    POINT* move=reposition ? &destination : NULL;
+    reposition=false;
+    return UpdateLayeredWindow(hwnd,NULL,move,&extent,surface,&origin,0,&blend,ULW_ALPHA)!=FALSE;
 }
 }

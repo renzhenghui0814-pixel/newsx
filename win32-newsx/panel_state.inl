@@ -34,6 +34,7 @@ bool restore(RECT& work) {
 void rememberPosition(HWND hwnd) {
     RECT bounds;
     if (!IsIconic(hwnd) && GetWindowRect(hwnd,&bounds)) {
+        frame::visibleRect(bounds);
         anchor.x=bounds.left;
         anchor.y=bounds.top;
     }
